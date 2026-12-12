@@ -135,6 +135,11 @@ func (c *campaign) passing(ctx context.Context, t testTarget) (trace, error) {
 	return tr, nil
 }
 
+func runFilter(arg string) bool {
+	name, _, _ := strings.Cut(arg, "=")
+	return name == "-test.run" || name == "--test.run"
+}
+
 func (c *campaign) baseline(ctx context.Context) (map[string][]testTarget, error) {
 	reached := map[string][]testTarget{}
 	for _, b := range c.binaries {
@@ -152,10 +157,11 @@ func (c *campaign) baseline(ctx context.Context) (map[string][]testTarget, error
 			first.ids[id] = true
 		}
 		local := map[string]bool{}
-		if !c.options.PackageTests {
-			names := slices.Concat(first.tests, second.tests)
-			slices.Sort(names)
-			for _, name := range slices.Compact(names) {
+		names := slices.Concat(first.tests, second.tests)
+		slices.Sort(names)
+		names = slices.Compact(names)
+		if !c.options.PackageTests && !slices.ContainsFunc(c.options.TestArgs, runFilter) {
+			for _, name := range names {
 				single := testTarget{binary: b, test: name}
 				run, err := c.passing(ctx, single)
 				if err != nil {
@@ -169,13 +175,19 @@ func (c *campaign) baseline(ctx context.Context) (map[string][]testTarget, error
 			}
 		}
 		for id := range first.ids {
-			if !local[id] {
+			if !local[id] || len(names) > 1 {
 				reached[id] = append(reached[id], whole)
 			}
 		}
 	}
 	for _, tests := range reached {
 		slices.SortFunc(tests, func(a, b testTarget) int {
+			if (a.test == "") != (b.test == "") {
+				if a.test == "" {
+					return 1
+				}
+				return -1
+			}
 			return cmp.Or(cmp.Compare(a.duration, b.duration), strings.Compare(a.name(), b.name()))
 		})
 	}

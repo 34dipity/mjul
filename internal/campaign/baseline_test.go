@@ -1,6 +1,7 @@
 package campaign
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -36,7 +37,8 @@ func TestTestEventsRequirePackageCompletionAndTheRequestedTopLevelTest(t *testin
 }
 
 func TestBaselineEnvironmentDropsInheritedActivationAndKeepsTheWorkspace(t *testing.T) {
-	t.Setenv("mjul_active", "other mutant")
+	t.Setenv("MJUL_ACTIVE", "other mutant")
+	t.Setenv("mjul_active", "case-sensitive value")
 	t.Setenv("MJUL_TRACE", "another trace")
 	t.Setenv("GOWORK", "original workspace")
 	t.Setenv("MJUL_TEST_PRESERVED", "present")
@@ -44,12 +46,18 @@ func TestBaselineEnvironmentDropsInheritedActivationAndKeepsTheWorkspace(t *test
 	var workspace []string
 	for _, field := range env {
 		key, value, _ := strings.Cut(field, "=")
-		switch strings.ToUpper(key) {
+		if runtime.GOOS == "windows" {
+			key = strings.ToUpper(key)
+		}
+		switch key {
 		case "GOWORK":
 			workspace = append(workspace, value)
 		case "MJUL_ACTIVE", "MJUL_TRACE":
 			t.Errorf("baseline inherited %s", field)
 		}
+	}
+	if runtime.GOOS != "windows" && !slices.Contains(env, "mjul_active=case-sensitive value") {
+		t.Error("a case-distinct environment key disappeared")
 	}
 	if !slices.Equal(workspace, []string{"copied workspace"}) || !slices.Contains(env, "MJUL_TEST_PRESERVED=present") {
 		t.Errorf("workspace %q or unrelated setting changed", workspace)

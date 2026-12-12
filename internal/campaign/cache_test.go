@@ -170,6 +170,7 @@ func TestSavePreservesAResumableVerdictWhenOnlyTheCacheWriteFails(t *testing.T) 
 	if _, err := os.Stat(filepath.Join(root, record.Key+".json")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the cache was updated despite a failed journal write: %v", err)
 	}
+	journal = t.TempDir()
 	s.journal, s.root = journal, filepath.Join(root, "missing")
 	if err := c.save(s, &m, record); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("missing cache directory returned %v", err)
@@ -249,6 +250,7 @@ func TestVerdictReuseDistinguishesJournalCacheAndChangedMeasurementInputs(t *tes
 	for _, damage := range []func(*saved){
 		func(r *saved) { r.ID = "8899aabbccddeeff" }, func(r *saved) { r.Tests = r.Tests[:1] },
 		func(r *saved) { r.Verdict = "Inconclusive" }, func(r *saved) { r.Reason = "" }, func(r *saved) { r.Runs = nil },
+		func(r *saved) { r.Runs[0].LimitNanos = 0 },
 	} {
 		var damaged saved
 		if err := json.Unmarshal(data, &damaged); err != nil {
@@ -263,7 +265,7 @@ func TestVerdictReuseDistinguishesJournalCacheAndChangedMeasurementInputs(t *tes
 			t.Fatal(err)
 		}
 		got := report.Mutant{ID: m.ID, Tests: m.Tests}
-		if hit, _, err := c.reuse(s, &got, tests); err == nil || hit || got.Reused {
+		if hit, _, err := c.reuse(s, &got, tests); err == nil || hit || got.Reused || got.Verdict != "" || got.Reason != "" || len(got.Runs) != 0 {
 			t.Errorf("accepted inconsistent journal entry %s", encoded)
 		}
 	}
@@ -280,6 +282,12 @@ func TestVerdictReuseDistinguishesJournalCacheAndChangedMeasurementInputs(t *tes
 		if hit, _, err := c.reuse(s, &got, tests); err != nil || !hit || !got.Reused || !slices.Equal(got.Runs, m.Runs) {
 			t.Errorf("cache fallback for journal %q returned %+v, %v", journal, got, err)
 		}
+		c.options.NoCache = true
+		resumed := report.Mutant{ID: m.ID, Tests: m.Tests}
+		if hit, _, err := c.reuse(s, &resumed, tests); err != nil || !hit || !slices.Equal(resumed.Runs, m.Runs) {
+			t.Errorf("the cache hit was missing from the journal: %v, %v", resumed, err)
+		}
+		c.options.NoCache = false
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)

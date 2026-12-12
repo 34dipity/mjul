@@ -110,7 +110,7 @@ func TestReady(t *testing.T) { if !Ready() { t.Fatal("ready") } }
 		t.Fatal("no mutants reported for Ready")
 	}
 	for _, m := range r.Mutants {
-		if m.Verdict != "Killed" || len(m.Tests) != 1 || m.Tests[0] != "example.org/verbose.TestReady" || len(m.Runs) != 1 || !m.Runs[0].Witness {
+		if m.Verdict != "Killed" || len(m.Tests) != 2 || m.Tests[0] != "example.org/verbose.TestReady" || m.Tests[1] != "example.org/verbose (package)" || len(m.Runs) != 1 || !m.Runs[0].Witness {
 			t.Fatalf("missing the reaching test after the log output: %+v", m)
 		}
 	}
@@ -162,7 +162,7 @@ func TestRunReportsSurvivingPatchesAndOnlyTheTestsThatReachedThem(t *testing.T) 
 	for _, m := range report.Mutants {
 		seen[m.Verdict]++
 		if m.Verdict == "Killed" || m.Verdict == "Survived" {
-			if len(m.Runs) == 0 || !m.Runs[len(m.Runs)-1].Witness || len(m.Tests) != 1 || !strings.HasSuffix(m.Tests[0], "TestPositive") {
+			if len(m.Runs) == 0 || !m.Runs[len(m.Runs)-1].Witness || len(m.Tests) != 2 || !strings.HasSuffix(m.Tests[0], "TestPositive") || m.Tests[1] != "example.org/sample (package)" {
 				t.Errorf("activation or selection missing for %+v", m)
 			}
 		}

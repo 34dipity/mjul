@@ -93,9 +93,10 @@ func (c *campaign) reuse(s store, m *report.Mutant, tests []testTarget) (bool, s
 		fields = append(fields, t.name(), s.binaries[t.binary.pkg], c.limit(t).String())
 	}
 	record := saved{Key: cache.Key(fields...), Inputs: fields, ID: m.ID, Tests: m.Tests}
+	journal := filepath.Join(s.journal, m.ID+".json")
 	var from []string
 	if c.options.Resume {
-		from = append(from, filepath.Join(s.journal, m.ID+".json"))
+		from = append(from, journal)
 	}
 	if !c.options.NoCache {
 		from = append(from, filepath.Join(s.root, record.Key+".json"))
@@ -121,11 +122,18 @@ func (c *campaign) reuse(s store, m *report.Mutant, tests []testTarget) (bool, s
 		if stored.Verdict != "Killed" && stored.Verdict != "Survived" && stored.Verdict != "Timeout" {
 			return false, record, errors.New("invalid saved verdict")
 		}
-		m.Verdict, m.Reason, m.Runs = stored.Verdict, stored.Reason, stored.Runs
-		if err := m.ValidateRuns(); err != nil {
+		candidate := *m
+		candidate.Verdict, candidate.Reason, candidate.Runs = stored.Verdict, stored.Reason, stored.Runs
+		if err := candidate.ValidateRuns(); err != nil {
 			return false, record, err
 		}
-		m.Reused = true
+		if path != journal {
+			if err := storage.Write(journal, data, 0o600); err != nil {
+				return false, record, err
+			}
+		}
+		candidate.Reused = true
+		*m = candidate
 		return true, record, nil
 	}
 	return false, record, nil

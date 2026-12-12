@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -124,7 +125,10 @@ func Measure(ctx context.Context, opts Options, list bool) (result report.Report
 func environment(work string) []string {
 	env := slices.DeleteFunc(os.Environ(), func(v string) bool {
 		key, _, _ := strings.Cut(v, "=")
-		return strings.EqualFold(key, "GOWORK") || strings.EqualFold(key, "MJUL_ACTIVE") || strings.EqualFold(key, "MJUL_TRACE")
+		if runtime.GOOS == "windows" {
+			key = strings.ToUpper(key)
+		}
+		return key == "GOWORK" || key == "MJUL_ACTIVE" || key == "MJUL_TRACE"
 	})
 	return append(env, "GOWORK="+work)
 }

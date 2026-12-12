@@ -234,7 +234,11 @@ func TestIndependent(t *testing.T) {}
 			}
 			continue
 		}
-		if !slices.Equal(m.Tests, []string{"example.org/p/client.TestSum"}) || len(m.Runs) != 1 ||
+		runs := 1
+		if expected == "Survived" {
+			runs = 2
+		}
+		if !slices.Equal(m.Tests, []string{"example.org/p/client.TestSum", "example.org/p/client (package)"}) || len(m.Runs) != runs ||
 			!m.Runs[0].Witness || m.Runs[0].Failed != (expected == "Killed") || (m.Runs[0].ExitCode == 0) != (expected == "Survived") {
 			t.Errorf("reaching test and observation: %+v", m)
 		}
@@ -354,7 +358,7 @@ func TestF(t *testing.T) {
 	got := F(2)
 	if os.Getenv("MJUL_ACTIVE") != "" {
 		path := os.Getenv("MJUL_TEST_BARRIER")
-		if _, err := os.Stat(path); os.IsNotExist(err) {
+		if _, err := os.Stat(path+".resume"); os.IsNotExist(err) {
 			if err := os.WriteFile(path, nil, 0600); err != nil { t.Fatal(err) }
 			time.Sleep(10*time.Second)
 		}
@@ -398,6 +402,9 @@ func TestF(t *testing.T) {
 		if m.Verdict != "Inconclusive" || m.Reused {
 			t.Errorf("unfinished change received verdict %q, reused = %t", m.Verdict, m.Reused)
 		}
+	}
+	if err := os.WriteFile(path+".resume", nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	opts.Resume = true
 	resumed, err := Measure(t.Context(), opts, false)
@@ -597,5 +604,59 @@ func TestInvocationStopsBeforeRestoringOrRunningAnUnavailableWorker(t *testing.T
 	}
 	if entries, err := os.ReadDir(c.scratch); err != nil || len(entries) != 0 {
 		t.Errorf("an unavailable worker created trace files: %v, %v", entries, err)
+	}
+}
+
+func TestSubtestFiltersRemainInForceDuringMeasurement(t *testing.T) {
+	opts := project(t, map[string]string{
+		"go.mod": "module example.org/p\ngo 1.26\n",
+		"p.go":   "package p\nfunc F(x int) int { return x+1 }\n",
+		"p_test.go": `package p
+import "testing"
+func TestConfig(t *testing.T) {
+	t.Run("fast", func(t *testing.T) { if F(2) != 3 { t.Fatal("bad result") } })
+	t.Run("slow", func(t *testing.T) { t.Fatal("outside the selection") })
+}
+`,
+	})
+	opts.Workers, opts.Limit = 1, 10*time.Second
+	for _, args := range [][]string{{"-test.run=TestConfig/fast"}, {"--test.run", "^TestConfig$/^fast$"}} {
+		opts.TestArgs = args
+		r, err := Measure(t.Context(), opts, false)
+		if err != nil || len(r.Mutants) == 0 {
+			t.Fatalf("filter %q produced no measurements: %v", args, err)
+		}
+		for _, m := range r.Mutants {
+			if m.Verdict != "Killed" || len(m.Runs) != 1 || !m.Runs[0].Witness {
+				t.Errorf("lost the selected subtest for %q: %+v", args, m)
+			}
+		}
+	}
+}
+
+func TestPackageConfirmsSurvivalAfterIsolatedTestsShareState(t *testing.T) {
+	opts := project(t, map[string]string{
+		"go.mod": "module example.org/p\ngo 1.26\n",
+		"p.go":   "package p\nfunc F(x int) int { return x+1 }\n",
+		"p_test.go": `package p
+import "testing"
+var ready bool
+func TestFirst(t *testing.T) { _ = F(2); ready = true }
+func TestSecond(t *testing.T) { if ready && F(2) != 3 { t.Fatal("bad result") } }
+`,
+	})
+	opts.Workers, opts.Limit = 1, 10*time.Second
+	r, err := Measure(t.Context(), opts, false)
+	if err != nil || len(r.Mutants) == 0 {
+		t.Fatalf("shared-state measurement: %v", err)
+	}
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range r.Mutants {
+		if m.Verdict != "Killed" || len(m.Runs) != 2 || m.Runs[0].Test != "example.org/p.TestFirst" ||
+			m.Runs[0].Failed || m.Runs[1].Test != "example.org/p (package)" || !m.Runs[1].Failed {
+			t.Errorf("missed a failure visible only to the whole package: %s, %+v", m.Verdict, m.Runs)
+		}
 	}
 }

@@ -233,7 +233,8 @@ Before a build with an overlay, `go list -find` must report the package in the d
 
 The baseline runs each test binary twice as a whole with tracing on, then runs each top-level test alone with its own trace directory.
 Every run must pass, and the per-test runs give each test's reached set and duration.
-A mutant that the whole run reached but no single test did gets the whole binary as its test set.
+A package run that reaches a guard remains the last check when multiple top-level tests share a binary or no isolated test reaches the guard.
+A caller's `-test.run` filter selects a package run with the same filter, including any subtest selection.
 In experiment 5, a package of 341 tests took 6.37 s as one run and 8.61 s as 341 serial single-test runs.
 
 Every run goes through the compiled `test2json`, which reports each test's outcome.
