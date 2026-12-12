@@ -754,3 +754,33 @@ func TestIncrement(t *testing.T) {
 		t.Errorf("missed arithmetic: cgo %t, plain %t, skips %v", converted, plain, r.Skips)
 	}
 }
+
+func TestMeasureHoldsTheWorkspaceLockThroughPublicationAndReleasesItOnFailure(t *testing.T) {
+	opts := project(t, map[string]string{
+		"go.mod": "module example.org/p\ngo 1.26\n",
+		"p.go":   "package p\nfunc F(n int) int { return n+1 }\n",
+	})
+	opts.Workers = 1
+	rejected := errors.New("report storage unavailable")
+	opts.Publish = func(r report.Report) error {
+		if err := r.Validate(); err != nil || len(r.Mutants) == 0 {
+			t.Fatalf("incomplete report at publication: %d mutants, %v", len(r.Mutants), err)
+		}
+		if other, err := stage.Open(opts.Root, "auto", "", opts.Cache); err == nil {
+			t.Errorf("a second run acquired the workspace during publication: %v", other.Close())
+		} else if !strings.Contains(err.Error(), "lock ") {
+			t.Fatalf("unexpected second run error: %v", err)
+		}
+		return rejected
+	}
+	if result, err := Measure(t.Context(), opts, false); !errors.Is(err, rejected) || result.Outcome != "" {
+		t.Fatalf("failed publication returned %q, %v", result.Outcome, err)
+	}
+	next, err := stage.Open(opts.Root, "auto", "", opts.Cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := next.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

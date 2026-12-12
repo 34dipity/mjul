@@ -73,3 +73,54 @@ func TestReachingTargetsIdentifyTheirPackageAndTest(t *testing.T) {
 		}
 	}
 }
+
+func TestReachingTestsRunInDurationOrderBeforePackageConfirmation(t *testing.T) {
+	c, b := eventCampaign(t)
+	for _, name := range []string{"q", "r"} {
+		other := *b
+		other.pkg = name
+		c.binaries = append(c.binaries, &other)
+	}
+	writeEvents(t, c, `
+for arg in "$@"; do
+	case "${arg}" in
+		-test.run=*TestSlow*) sleep 0.03 ;;
+	esac
+done
+: >"${MJUL_TRACE}/0011223344556677"
+for name in TestOne TestTwo TestThree TestSlow; do
+	printf '{"Package":"%s","Action":"run","Test":"%s"}\n' "$2" "${name}"
+done
+printf '{"Package":"%s","Action":"pass"}\n' "$2"
+`)
+	reached, err := c.baseline(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := reached["0011223344556677"]
+	var want, names []string
+	for _, bin := range c.binaries {
+		for _, test := range []string{"TestOne", "TestTwo", "TestThree", "TestSlow", ""} {
+			want = append(want, (testTarget{binary: bin, test: test}).name())
+		}
+	}
+	for i, target := range targets {
+		names = append(names, target.name())
+		if i == 0 {
+			continue
+		}
+		previous := targets[i-1]
+		if previous.test == "" && target.test != "" {
+			t.Fatalf("isolated target %s after a package check", target.name())
+		}
+		if (previous.test == "") == (target.test == "") && (previous.duration > target.duration ||
+			previous.duration == target.duration && previous.name() > target.name()) {
+			t.Errorf("out of order: %s (%v) before %s (%v)", previous.name(), previous.duration, target.name(), target.duration)
+		}
+	}
+	slices.Sort(want)
+	slices.Sort(names)
+	if !slices.Equal(names, want) {
+		t.Errorf("reaching tests = %v, want %v", names, want)
+	}
+}

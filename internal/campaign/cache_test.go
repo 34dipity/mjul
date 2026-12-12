@@ -282,12 +282,25 @@ func TestVerdictReuseDistinguishesJournalCacheAndChangedMeasurementInputs(t *tes
 		if hit, _, err := c.reuse(s, &got, tests); err != nil || !hit || !got.Reused || !slices.Equal(got.Runs, m.Runs) {
 			t.Errorf("cache fallback for journal %q returned %+v, %v", journal, got, err)
 		}
+		entry, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
 		c.options.NoCache = true
 		resumed := report.Mutant{ID: m.ID, Tests: m.Tests}
 		if hit, _, err := c.reuse(s, &resumed, tests); err != nil || !hit || !slices.Equal(resumed.Runs, m.Runs) {
 			t.Errorf("the cache hit was missing from the journal: %v, %v", resumed, err)
 		}
+		if unchanged, err := os.Stat(path); err != nil || !os.SameFile(entry, unchanged) {
+			t.Errorf("resume replaced its own journal entry: %v", err)
+		}
 		c.options.NoCache = false
+	}
+	missing := s
+	missing.journal = filepath.Join(s.journal, "missing")
+	got := report.Mutant{ID: m.ID, Tests: m.Tests}
+	if hit, _, err := c.reuse(missing, &got, tests); !errors.Is(err, os.ErrNotExist) || hit || got.Reused || got.Verdict != "" || len(got.Runs) != 0 {
+		t.Errorf("cache fallback without a writable journal returned %+v, %v", got, err)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
