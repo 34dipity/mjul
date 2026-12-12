@@ -43,6 +43,20 @@ func TestEachVerdictHasOneNameStrykerStatusAndBucket(t *testing.T) {
 	}
 }
 
+func TestEachVerdictHasItsOwnOneLineDescription(t *testing.T) {
+	seen := map[string]bool{}
+	for _, v := range verdict.All() {
+		d := v.Description()
+		if d == "" || seen[d] || strings.ContainsAny(d, "\n`|") || strings.HasSuffix(d, ".") {
+			t.Errorf("%s has the description %q", v, d)
+		}
+		seen[d] = true
+	}
+	if d := verdict.Verdict(0).Description(); d != "" {
+		t.Errorf("an unknown verdict has the description %q", d)
+	}
+}
+
 func TestParseRefusesAnythingButAVerdictName(t *testing.T) {
 	for _, s := range []string{"", "killed", "KILLED", "RuntimeError", "Pending", " Killed"} {
 		_, err := verdict.Parse(s)

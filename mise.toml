@@ -21,6 +21,10 @@ run = "go run ./tools/gates staged"
 description = "Run the commit message rule over the message file given as the argument"
 run = "go run ./tools/gates commit-message"
 
+[tasks.generate]
+description = "Write the reference pages under docs/reference from the code tables"
+run = "go run ./tools/gates generate"
+
 [tasks.format]
 description = "Rewrite the Go files that gofmt would change"
 run = "go run ./tools/gates format"

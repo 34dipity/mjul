@@ -1,7 +1,7 @@
 # Architecture
 
 This document describes the intended design of mjul, a mutation testing tool for Go modules.
-No product code exists yet, so every behavior here is a design commitment unless a section says that it is implemented.
+Only the pure core under `internal/core` exists so far, so every other behavior here is a design commitment until its section names the package that implements it.
 The records under `docs/adr/` explain the main decisions, and later work rewrites this document in place.
 
 Six throwaway experiments outside the repository tested the design on 2026-12-12, on macOS arm64 with Go 1.27.5.
@@ -29,17 +29,9 @@ A verdict that the run can't support with an activation witness is `Inconclusive
 
 This section is implemented in `internal/core/verdict` and `internal/core/outcome`.
 
-The verdicts form a closed vocabulary.
-
-| Verdict | Meaning | Stryker status | Bucket |
-| --- | --- | --- | --- |
-| `Killed` | The witness exists, and a reaching test failed, the binary ended abnormally, or it exceeded its memory limit | `Killed` | detected |
-| `Timeout` | The run exceeded its limit, and a rerun with twice the limit did too | `Timeout` | detected |
-| `Survived` | The witness exists and every reaching test passed | `Survived` | undetected |
-| `NoCoverage` | No test reached the mutant in the baseline | `NoCoverage` | undetected |
-| `CompileError` | Type checking or compilation rejected the candidate | `CompileError` | invalid |
-| `Ignored` | A suppression directive or the configuration excluded the mutant | `Ignored` | excluded |
-| `Inconclusive` | A reached mutant left no witness, or a rerun contradicted the first run | `RuntimeError` with a reason | invalid |
+The verdicts form a closed vocabulary, which [the verdict reference](reference/verdicts.md) lists with their meanings, Stryker statuses, and buckets.
+An `Inconclusive` mutant carries its reason in the Stryker report.
+[The exit status reference](reference/exit-statuses.md) lists the outcome that each exit status names.
 
 Each Stryker status lands in the bucket that the Stryker metrics give it, which `calculateMetrics.ts` in the `mutation-testing-elements` repository defines.
 Those metrics count `RuntimeError` as invalid, so a crash with a witness is `Killed` with its cause recorded, and `RuntimeError` carries only `Inconclusive`.
@@ -69,8 +61,19 @@ The stable path keeps the compiler's action identifiers stable between runs, as 
 ### Discover
 
 Discovery loads the packages of the selected patterns with `golang.org/x/tools/go/packages`, with syntax and type information.
-The operator catalog walks each non-test Go file and yields candidates and skipped regions, each with a reason.
-A file that carries the generated-code header of the Go command, a file outside the main modules, and every `_test.go` file yield no candidate.
+`internal/instrument` type-checks the non-test files of each package through an importer port and walks them with that type information.
+It yields a candidate for each site of each selected operator, and the original and replacement text in the candidate's identity key form its textual patch.
+Every textual patch must build, so discovery skips a site with a stated reason when the patch or its guard would break the build.
+A guard would make a constant expression non-constant, so constant expressions stay unchanged.
+An integer division by a constant zero doesn't compile, and neither does the removal of the last use of a local variable or an import.
+A zero return must spell each zero value at the return's position, and a Boolean map key mustn't repeat another constant key.
+A `break` becomes `continue` only inside a loop, and a function with results keeps the `panic` that ends it.
+Discovery also skips a patch that would change nothing, such as a return of zero values that the function already returns.
+The deletion of an assignment to the blank identifier without an effect is the other such patch.
+
+A file that carries the generated-code header of the Go command, or whose language version is older than go1.21, yields one skip for the whole file.
+A file outside the main modules and every `_test.go` file yield no candidate.
+Positions ignore `//line` directives, so a key always names the bytes of the file on disk.
 
 ### Stage
 
@@ -120,6 +123,7 @@ The profile `default` holds the operators whose mutants a reasonable test suite 
 The profile `strong` adds assignment operators, call deletion, bitwise operators, and unary minus removal.
 The profile `all` adds constant branch conditions, assignment deletion, and swaps of `break` and `continue`.
 A selection starts from a profile, adds and removes named operators, and refuses an operator that it both adds and removes.
+[The operator reference](reference/operators.md) lists every operator and variant.
 
 A loop condition never becomes `true`, because each such mutant costs a full timeout and two reruns to show what the source already says.
 An ordered comparison negates as `!(a < b)` rather than `a >= b`, because the two differ when an operand is a floating-point NaN.
@@ -163,6 +167,28 @@ In experiment 6, a launch through `go tool test2json` took 54.6 ms, a launch thr
 
 Selection applies the operator profile, the operator and file filters, the changed lines of `--since`, the suppression directives and settings, and the shard.
 A suppression without a reason, and a suppression that matches no mutant, end the run with a usage error.
+
+The filters live in `internal/core/filter`.
+A file pattern is a slash-separated path whose segments follow `path.Match`, and a `**` segment matches any number of segments.
+A backslash escapes the next character as `path.Match` defines, so `\[draft\].go` matches the file `[draft].go`.
+A file passes when an include pattern matches it, or when there is no include pattern, and no exclude pattern matches it.
+A file pattern or a `--mutant` identifier that matches nothing ends the run with a usage error, because a pattern that matches nothing is almost always a typo.
+`--since` parses the output of `git diff --unified=0` into the changed lines of the new tree, and it counts every line of an untracked file as changed.
+The parser compares each hunk with the lengths its header states, so a diff that ends inside a hunk fails instead of dropping lines.
+After a file's first hunk, only another hunk or the next file section may follow, so an excess line that looks like a file header fails too.
+A mutant passes when its span holds a changed line.
+
+The suppressions live in `internal/core/suppress`.
+A directive is a line comment `//mjul:ignore <targets> <reason>`, where the targets are a comma-separated list of operators, `operator/variant` pairs, or `*` for every operator.
+mjul refuses any other comment that starts with `mjul:`, so a misspelled or block-comment directive can't pass unnoticed.
+`internal/instrument` decides which lines a directive covers, and a mutant falls under a directive when its span shares a line with them.
+A directive that follows code on its line covers that line.
+A directive on a line of its own covers the outermost node that starts first after its comment group, within the block that holds the comment.
+That node is a statement, a declaration, or a composite literal element, and a directive before the package clause covers the whole file.
+A directive that no code follows covers only its own line, so the check for unused rules reports it.
+A setting in the configuration names files by pattern or mutants by identifier, narrows file patterns to targets, and requires a reason.
+Each covered mutant becomes `Ignored` with the reason of the first rule that covers it, directives before settings.
+The check for unused rules runs over every candidate that discovery found, before the profile and the filters narrow them, so that `--since` doesn't make a rule look unused.
 
 ### Execute
 
