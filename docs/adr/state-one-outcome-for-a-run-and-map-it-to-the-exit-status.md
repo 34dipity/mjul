@@ -18,8 +18,10 @@ Every run ends with one outcome, which one table maps to a status.
 | 1 | completed, and a threshold failed |
 | 2 | usage error, invalid configuration, or invalid suppression |
 | 3 | the project's tests failed or didn't build without a mutant |
-| 4 | incomplete through an interruption or a mutant without a verdict |
+| 4 | incomplete through an interruption or an `Inconclusive` verdict |
 | 5 | mjul or its environment failed |
+
+A run without a scored mutant holds every threshold.
 
 ## Alternatives
 
