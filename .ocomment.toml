@@ -1,13 +1,39 @@
 version = 1
 
 [policy]
-mode = "conservative"
+mode = "all"
 
 [style]
 wrap = "sentence"
 
 [files]
 exclude = ["tools/gates/testdata/comments/rejected/**"]
+
+[profiles.lean]
+extensions = ["lean"]
+
+[[profiles.lean.line_comments]]
+start = "--"
+kind = "line"
+
+[[profiles.lean.block_comments]]
+start = "/-"
+end = "-/"
+nested = true
+kind = "block"
+
+[[profiles.lean.strings]]
+start = '"'
+end = '"'
+escape = '\'
+
+[[overrides]]
+paths = ["go.mod", "tools/gates/testdata/comments/accepted/metadata/go.mod"]
+keep_regex = ['^// indirect$']
+
+[[overrides]]
+paths = [".github/workflows/check.yml"]
+keep_regex = ['^# v[0-9]+\.[0-9]+\.[0-9]+$']
 
 [[overrides]]
 paths = ["README.md"]
