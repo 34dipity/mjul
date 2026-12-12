@@ -189,11 +189,12 @@ func TestSavedCommandsRequireOneCompleteNativeReport(t *testing.T) {
 		if _, err := readReport(dir, "saved.json"); err == nil {
 			t.Errorf("accepted invalid saved report %q", bad)
 		}
+		target := t.TempDir()
 		var diag bytes.Buffer
-		if code := Execute(t.Context(), dir, []string{"report", "--input", "saved.json"}, io.Discard, &diag); code != 5 || diag.Len() == 0 {
+		if code := Execute(t.Context(), target, []string{"report", "--input", filepath.Join(dir, "saved.json")}, io.Discard, &diag); code != 5 || diag.Len() == 0 {
 			t.Errorf("report returned %d with %q for invalid input %q", code, diag.String(), bad)
 		}
-		if _, err := os.Lstat(filepath.Join(dir, nativeFile)); !errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(filepath.Join(target, nativeFile)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("report published invalid input %q: %v", bad, err)
 		}
 	}
