@@ -63,8 +63,9 @@ func TestListPrintsSelectedPatchesAndHonorsCancellation(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("GOWORK", "off")
 	for file, data := range map[string]string{
-		"go.mod": "module example.org/list\ngo 1.26\n",
-		"add.go": "package list\nfunc Add(a, b int) int { return a + b }\nconst fixed = 2 + 3\n",
+		"go.mod":    "module example.org/list\ngo 1.26\n",
+		"mjul.toml": "compare = 'missing.json'\n",
+		"add.go":    "package list\nfunc Add(a, b int) int { return a + b }\nconst fixed = 2 + 3\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, file), []byte(data), 0o644); err != nil {
 			t.Fatal(err)

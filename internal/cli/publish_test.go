@@ -64,6 +64,7 @@ func TestInterruptedPublicationNeverPairsProjectionsFromDifferentRuns(t *testing
 			}
 			return string(data)
 		}
+		previousFormats := read(projectionList)
 		steps := 0
 		err := replaceReports(path, current, false, func(source, dest string) error {
 			steps++
@@ -90,6 +91,9 @@ func TestInterruptedPublicationNeverPairsProjectionsFromDifferentRuns(t *testing
 		if !errors.Is(err, interruption) || read(native) != "first" || read("index.html") != "first" || read("stryker.json") != "first" || read("summary.md") != "" {
 			t.Fatalf("step %d failed to restore the previous report: %v", steps, err)
 		}
+		if restored := read(projectionList); restored != previousFormats {
+			t.Fatalf("step %d restored %q as the format list, want %q", steps, restored, previousFormats)
+		}
 		if matches, err := filepath.Glob(filepath.Join(path, ".mjul-set-*")); err != nil || len(matches) > 0 {
 			t.Errorf("partial reports after step %d: %v, %v", steps, matches, err)
 		}
@@ -104,6 +108,9 @@ func TestInvalidReportPathsPreserveTheUnderlyingFileError(t *testing.T) {
 	}
 	invalid := filepath.Join(dir, "invalid\x00path")
 	var issue *os.PathError
+	if regular, err := regularReportFile(invalid); regular || !errors.As(err, &issue) || issue.Path != invalid {
+		t.Errorf("invalid path classified as regular %t with error %v", regular, err)
+	}
 	if _, err := readOptionalReport(invalid); !errors.As(err, &issue) || issue.Path != invalid {
 		t.Errorf("invalid path returned %v", err)
 	}
@@ -168,5 +175,37 @@ func TestFailedFormatAdditionDoesNotClaimUnpublishedFiles(t *testing.T) {
 	}
 	if info, err := os.Lstat(block); err != nil || !info.IsDir() {
 		t.Errorf("unrelated directory changed: %v", err)
+	}
+}
+
+func TestMissingPublicationDirectoryCannotRedirectStagedFiles(t *testing.T) {
+	work := t.TempDir()
+	t.Chdir(work)
+	missing := filepath.Join(work, "removed")
+	files := map[string][]byte{"report.json": []byte("current")}
+	if err := replaceReports(missing, files, false, os.Rename); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing publication directory returned %v", err)
+	}
+	if entries, err := os.ReadDir(work); err != nil || len(entries) != 0 {
+		t.Errorf("unexpected working directory contents: %v, %v", entries, err)
+	}
+}
+
+func TestStagingFailureStopsBeforeTheFirstRename(t *testing.T) {
+	path := t.TempDir()
+	name := filepath.Join("missing", "index.html")
+	formats := formatFiles
+	t.Cleanup(func() { formatFiles = formats })
+	formatFiles = map[string]string{"native": "report.json", "html": name}
+	files := map[string][]byte{"report.json": []byte("native"), name: []byte("html")}
+	err := replaceReports(path, files, false, func(string, string) error {
+		t.Error("publication began before every report was staged")
+		return errors.New("unexpected rename")
+	})
+	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), name) {
+		t.Errorf("missing staging directory returned %v", err)
+	}
+	if entries, err := os.ReadDir(path); err != nil || len(entries) != 0 {
+		t.Errorf("staging left files behind: %v, %v", entries, err)
 	}
 }

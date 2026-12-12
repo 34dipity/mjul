@@ -239,7 +239,7 @@ func TestSavedCommandsRequireOneCompleteNativeReport(t *testing.T) {
 
 func TestReportDirectoryAndMergePreserveObstructions(t *testing.T) {
 	const data = `{"schemaVersion":1,"files":{},"mutants":[],"selection":[],"shard":"1/1","threshold":"0.00%","outcome":"passed","skips":[]}`
-	for _, block := range []string{"mjul-report", "mjul-report/.gitignore", nativeFile} {
+	for _, block := range []string{"mjul-report", "mjul-report/.gitignore", "mjul-report/" + projectionList, nativeFile} {
 		root := t.TempDir()
 		file := filepath.Join(root, "single.json")
 		if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
@@ -258,8 +258,8 @@ func TestReportDirectoryAndMergePreserveObstructions(t *testing.T) {
 			if code := Execute(t.Context(), root, args, io.Discard, &diag); code != 5 || diag.Len() == 0 {
 				t.Errorf("%s: %v exited %d with %q despite a blocked report output", block, args, code, diag.String())
 			}
-			if block == "mjul-report/.gitignore" && (!strings.Contains(diag.String(), "not a regular file") || !strings.Contains(diag.String(), path)) {
-				t.Errorf("missing metadata obstruction: %q", diag.String())
+			if block != "mjul-report" && (!strings.Contains(diag.String(), "not a regular file") || !strings.Contains(diag.String(), path)) {
+				t.Errorf("missing report path diagnostic: %q", diag.String())
 			}
 		}
 		if code := Execute(t.Context(), root, []string{"merge", "--output", "separate.json", file}, io.Discard, io.Discard); code != 0 {
@@ -299,7 +299,7 @@ func (w *rejectFirstWrite) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func TestSavedCommandDiagnosticsStayOnTheSelectedStream(t *testing.T) {
+func TestCommandDiagnosticsStayOnTheSelectedStream(t *testing.T) {
 	unexpected, err := os.CreateTemp(t.TempDir(), "process-stderr")
 	if err != nil {
 		t.Fatal(err)
@@ -312,9 +312,11 @@ func TestSavedCommandDiagnosticsStayOnTheSelectedStream(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	var diag bytes.Buffer
-	if code := Execute(t.Context(), t.TempDir(), []string{"report", "--unknown"}, io.Discard, &diag); code != 2 || diag.Len() == 0 {
-		t.Errorf("invalid option returned %d, %q", code, diag.String())
+	for _, args := range [][]string{{"report", "--unknown"}, {"run", "--workers=invalid"}} {
+		var diag bytes.Buffer
+		if code := Execute(t.Context(), t.TempDir(), args, io.Discard, &diag); code != 2 || strings.Count(diag.String(), "\n") != 1 {
+			t.Errorf("invalid option %v returned %d, %q", args, code, diag.String())
+		}
 	}
 	if info, err := unexpected.Stat(); err != nil || info.Size() != 0 {
 		t.Errorf("flag parser also wrote to process stderr: %v, %v", info, err)
@@ -336,8 +338,16 @@ func TestReportPublicationRetiresOnlyPreviousProjections(t *testing.T) {
 	if err := writeReports(dir, outputOptions{Formats: []string{"html", "markdown"}}, r, io.Discard); err != nil {
 		t.Fatal(err)
 	}
+	native := filepath.Join(dir, nativeFile)
+	before, err := os.Stat(native)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if code := Execute(t.Context(), dir, []string{"report", "--format", "stryker"}, io.Discard, io.Discard); code != 0 {
 		t.Fatalf("adding a format exited %d", code)
+	}
+	if after, err := os.Stat(native); err != nil || !os.SameFile(before, after) {
+		t.Errorf("adding a format replaced the native report: %v", err)
 	}
 	for _, name := range []string{"index.html", "summary.md", "stryker.json"} {
 		if _, err := os.Stat(filepath.Join(path, name)); err != nil {
@@ -406,5 +416,35 @@ func TestAnnotationPathsAreRelativeOnlyWithinTheActionWorkspace(t *testing.T) {
 	t.Setenv("GITHUB_WORKSPACE", "")
 	if got := annotationPrefix("local"); got != "" {
 		t.Errorf("local invocation added prefix %q", got)
+	}
+}
+
+func TestAddingFormatsPreservesUnreadableReportFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not enforce Unix read permissions")
+	}
+	for _, name := range []string{"report.json", projectionList} {
+		dir := t.TempDir()
+		files := map[string][]byte{"report.json": []byte("previous")}
+		if err := publishReports(dir, files, false); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "mjul-report", name)
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.ReadFile(path); !errors.Is(err, os.ErrPermission) {
+			t.Skip("the process can read a file without read permission")
+		}
+		files["report.json"] = []byte("replacement")
+		if err := publishReports(dir, files, true); !errors.Is(err, os.ErrPermission) {
+			t.Errorf("publishing with unreadable %s returned %v", name, err)
+		}
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := os.ReadFile(filepath.Join(dir, nativeFile)); err != nil || string(data) != "previous" {
+			t.Errorf("previous report: %q, %v", data, err)
+		}
 	}
 }
