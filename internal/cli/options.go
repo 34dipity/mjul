@@ -51,10 +51,11 @@ type settings struct {
 }
 
 type outputOptions struct {
-	Formats  []string
-	Compare  string
-	previous *report.Report
-	extend   bool
+	Formats     []string
+	Compare     string
+	previous    *report.Report
+	extend      bool
+	annotations io.Writer
 }
 
 func listFlag(f *flag.FlagSet, name string, values *[]string, usage string) {

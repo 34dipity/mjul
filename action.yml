@@ -1,5 +1,5 @@
 name: Go mutation testing
-description: Run mjul on a Go module or workspace and report the surviving mutations
+description: Run tests from a trusted Go checkout and report surviving mutations
 inputs:
   directory:
     description: Directory of the Go module or workspace
@@ -9,7 +9,7 @@ inputs:
     default: ""
   min-score:
     description: Minimum mutation score as a percentage
-    default: "0"
+    default: ""
 runs:
   using: composite
   steps:
@@ -21,12 +21,29 @@ runs:
         MJUL_MIN_SCORE: ${{ inputs.min-score }}
       run: |
         set -euo pipefail
-        mjul_bin=$(mktemp -d "${RUNNER_TEMP}/mjul.XXXXXXXX")
-        trap 'rm -rf -- "${mjul_bin}"' EXIT
-        GOWORK=off go -C "${GITHUB_ACTION_PATH}" build -o "${mjul_bin}/mjul" .
-        cd -- "${MJUL_DIRECTORY}"
-        options=(--format "github,stryker" --min-score "${MJUL_MIN_SCORE}")
+        exec 2>&1
+        mjul_bin=$(mktemp -d "${RUNNER_TEMP:?}/mjul.XXXXXXXXXXXXXXXXXXXXXXXX")
+        marker=${mjul_bin##*.}
+        finish() {
+          status=$?
+          printf '\n::%s::\n' "${marker}"
+          if [[ -s "${mjul_bin}/annotations" ]]; then
+            while IFS= read -r annotation; do
+              printf '%s\n' "${annotation}"
+            done < "${mjul_bin}/annotations"
+          fi
+          rm -rf -- "${mjul_bin}"
+          exit "${status}"
+        }
+        trap finish EXIT
+        printf '::stop-commands::%s\n' "${marker}"
+        GOWORK=off go -C "${GITHUB_ACTION_PATH:?}" build -o "${mjul_bin}/mjul" .
+        cd -- "${MJUL_DIRECTORY:?}"
+        options=(--format "github,stryker")
+        if [[ -n "${MJUL_MIN_SCORE}" ]]; then
+          options+=(--min-score "${MJUL_MIN_SCORE}")
+        fi
         if [[ -n "${MJUL_SINCE}" ]]; then
           options+=(--since "${MJUL_SINCE}")
         fi
-        "${mjul_bin}/mjul" run "${options[@]}"
+        MJUL_GITHUB_ACTION=1 "${mjul_bin}/mjul" run "${options[@]}" > "${mjul_bin}/annotations"

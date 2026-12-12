@@ -183,6 +183,18 @@ func (o *outputOptions) loadComparison(dir string) error {
 	return nil
 }
 
+func annotationPrefix(dir string) string {
+	workspace := os.Getenv("GITHUB_WORKSPACE")
+	if workspace == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(workspace, dir)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return ""
+	}
+	return filepath.ToSlash(rel) + "/"
+}
+
 func writeReports(dir string, opts outputOptions, r report.Report, out io.Writer) error {
 	if opts.previous != nil {
 		if err := compare(out, *opts.previous, r); err != nil {
@@ -196,13 +208,17 @@ func writeReports(dir string, opts outputOptions, r report.Report, out io.Writer
 	files := map[string][]byte{}
 	var annotations []byte
 	for _, format := range formats {
+		if format == "github" {
+			data, err := r.GitHubAnnotations(annotationPrefix(dir))
+			if err != nil {
+				return err
+			}
+			annotations = data
+			continue
+		}
 		data, err := report.Render(r, format)
 		if err != nil {
 			return err
-		}
-		if format == "github" {
-			annotations = data
-			continue
 		}
 		files[formatFiles[format]] = data
 	}
@@ -210,6 +226,9 @@ func writeReports(dir string, opts outputOptions, r report.Report, out io.Writer
 		return err
 	}
 	if annotations != nil {
+		if opts.annotations != nil {
+			out = opts.annotations
+		}
 		if _, err := out.Write(annotations); err != nil {
 			return err
 		}

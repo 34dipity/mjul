@@ -50,7 +50,14 @@ The merged report must include one result for every selected mutant.
 
 ## Run in a workflow
 
-The composite action builds the CLI with the job's Go toolchain and runs it in the directory selected by the `directory` input.
-It accepts `min-score` and an optional Git revision in `since`.
-The checkout must include the revision used for changed-line selection.
-The action emits file annotations and writes counts by verdict to the job summary.
+Run the composite action only on a trusted checkout.
+Tests run with the job's environment, filesystem access, and network access.
+The private project copy isolates test files but does not sandbox the tests.
+Follow [GitHub's guidance on workflow permissions](https://docs.github.com/en/actions/reference/security/secure-use).
+Grant only the permissions the job needs, such as `contents: read` for checkout, disable persisted checkout credentials, and keep secrets out of the test job.
+
+The action builds the CLI with the job's Go toolchain and runs it in the directory selected by the `directory` input.
+Omit `min-score` to keep the project threshold or set it to `"0"` to override the threshold with zero.
+If you set `since`, include the selected Git revision in the checkout.
+The action suspends [workflow commands](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands) while printing diagnostics.
+It then emits file annotations relative to [`GITHUB_WORKSPACE`](https://docs.github.com/en/actions/reference/workflows-and-actions/variables) and writes counts by verdict to the job summary.

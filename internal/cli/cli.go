@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"runtime/debug"
 	"strings"
 
@@ -25,7 +26,11 @@ func moduleVersion(info *debug.BuildInfo, ok bool) string {
 }
 
 func Execute(ctx context.Context, dir string, args []string, stdout, stderr io.Writer) int {
-	code, err := execute(ctx, dir, args, stdout)
+	log := stdout
+	if os.Getenv("MJUL_GITHUB_ACTION") == "1" {
+		log = stderr
+	}
+	code, err := execute(ctx, dir, args, log, stdout)
 	if err != nil {
 		if _, writeErr := fmt.Fprintln(stderr, err); writeErr != nil {
 			return outcome.ToolFailure.ExitStatus()
@@ -41,7 +46,7 @@ func Execute(ctx context.Context, dir string, args []string, stdout, stderr io.W
 	return code.ExitStatus()
 }
 
-func execute(ctx context.Context, dir string, args []string, stdout io.Writer) (outcome.Outcome, error) {
+func execute(ctx context.Context, dir string, args []string, stdout, annotations io.Writer) (outcome.Outcome, error) {
 	const usage = "usage: mjul <run|list|show|explain|report|merge|operators|version> [options]"
 	if len(args) == 0 {
 		return outcome.UsageError, errors.New(usage)
@@ -88,6 +93,7 @@ func execute(ctx context.Context, dir string, args []string, stdout io.Writer) (
 			if err := output.loadComparison(dir); err != nil {
 				return outcome.ToolFailure, err
 			}
+			output.annotations = annotations
 			opts.Publish = func(r report.Report) error {
 				if err := printSummary(stdout, r); err != nil {
 					return err

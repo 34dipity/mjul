@@ -23,6 +23,9 @@ func array[T any](values []T) []T {
 }
 
 func Render(r Report, format string) ([]byte, error) {
+	if format == "github" {
+		return r.GitHubAnnotations("")
+	}
 	if err := r.Validate(); err != nil {
 		return nil, err
 	}
@@ -54,8 +57,6 @@ func Render(r Report, format string) ([]byte, error) {
 		return out.Bytes(), err
 	case "markdown":
 		return []byte(markdown(r)), nil
-	case "github":
-		return []byte(annotations(r)), nil
 	default:
 		return nil, fmt.Errorf("unknown report format %q", format)
 	}
@@ -189,7 +190,10 @@ func (r Report) JobSummary() ([]byte, error) {
 	return []byte(out.String()), nil
 }
 
-func annotations(r Report) string {
+func (r Report) GitHubAnnotations(prefix string) ([]byte, error) {
+	if err := r.Validate(); err != nil {
+		return nil, err
+	}
 	column := r.columns()
 	escape := strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A")
 	property := strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A", ":", "%3A", ",", "%2C")
@@ -199,9 +203,9 @@ func annotations(r Report) string {
 		if m.Verdict == "Survived" || m.Verdict == "Inconclusive" {
 			level = "warning"
 		}
-		fmt.Fprintf(&b, "::%s file=%s,line=%d,col=%d::%s\n", level, property.Replace(m.File), m.Key.Start.Line, column(m.File, m.Key.Start).Column, escape.Replace(m.Verdict+" "+m.ID+" "+m.Reason))
+		fmt.Fprintf(&b, "::%s file=%s,line=%d,col=%d::%s\n", level, property.Replace(prefix+m.File), m.Key.Start.Line, column(m.File, m.Key.Start).Column, escape.Replace(m.Verdict+" "+m.ID+" "+m.Reason))
 	}
-	return b.String()
+	return []byte(b.String()), nil
 }
 
 var page = template.Must(template.New("mutation report").Parse(`<!doctype html>

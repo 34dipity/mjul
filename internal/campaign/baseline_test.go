@@ -40,6 +40,7 @@ func TestBaselineEnvironmentDropsInheritedActivationAndKeepsTheWorkspace(t *test
 	t.Setenv("MJUL_ACTIVE", "other mutant")
 	t.Setenv("mjul_active", "case-sensitive value")
 	t.Setenv("MJUL_TRACE", "another trace")
+	t.Setenv("MJUL_GITHUB_ACTION", "1")
 	t.Setenv("GOWORK", "original workspace")
 	t.Setenv("MJUL_TEST_PRESERVED", "present")
 	env := environment("copied workspace")
@@ -52,7 +53,7 @@ func TestBaselineEnvironmentDropsInheritedActivationAndKeepsTheWorkspace(t *test
 		switch key {
 		case "GOWORK":
 			workspace = append(workspace, value)
-		case "MJUL_ACTIVE", "MJUL_TRACE":
+		case "MJUL_ACTIVE", "MJUL_TRACE", "MJUL_GITHUB_ACTION":
 			t.Errorf("baseline inherited %s", field)
 		}
 	}

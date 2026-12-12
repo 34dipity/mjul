@@ -134,7 +134,7 @@ func environment(work string) []string {
 		if runtime.GOOS == "windows" {
 			key = strings.ToUpper(key)
 		}
-		return key == "GOWORK" || key == "MJUL_ACTIVE" || key == "MJUL_TRACE"
+		return key == "GOWORK" || key == "MJUL_ACTIVE" || key == "MJUL_TRACE" || key == "MJUL_GITHUB_ACTION"
 	})
 	return append(env, "GOWORK="+work)
 }
