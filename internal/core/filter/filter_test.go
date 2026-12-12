@@ -415,6 +415,11 @@ func TestMalformedHeadersAndHunksFailOnTheOffendingLine(t *testing.T) {
 			t.Errorf("invalid diff %q: %v, want malformed input on line %d", tc.text, err, tc.line)
 		}
 	}
+	_, err := filter.ParseDiff([]byte(section + header + "@@ -1 +1 @@\n-old\n+added\n+extra\n"))
+	var problem *filter.DiffError
+	if !errors.As(err, &problem) || problem.Line != 6 || !strings.Contains(problem.Reason, "after a complete hunk") {
+		t.Errorf("extra text on line 6: %v", err)
+	}
 	if _, err := filter.ParseGlob("[a]**.go"); err == nil {
 		t.Error("a character class hid two trailing stars")
 	}

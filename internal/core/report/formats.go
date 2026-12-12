@@ -15,6 +15,13 @@ import (
 
 type object = map[string]any
 
+func array[T any](values []T) []T {
+	if values == nil {
+		return []T{}
+	}
+	return values
+}
+
 func Render(r Report, format string) ([]byte, error) {
 	if err := r.Validate(); err != nil {
 		return nil, err
@@ -22,6 +29,13 @@ func Render(r Report, format string) ([]byte, error) {
 	var value any
 	switch format {
 	case "native":
+		r.Skips = array(r.Skips)
+		r.Mutants = slices.Clone(r.Mutants)
+		for i, m := range r.Mutants {
+			r.Mutants[i].Tests = array(m.Tests)
+			r.Mutants[i].Runs = array(m.Runs)
+			r.Mutants[i].Reproduce = array(m.Reproduce)
+		}
 		value = r
 	case "stryker":
 		value = stryker(r)
@@ -66,10 +80,21 @@ func bySurvival(mutants []Mutant) []Mutant {
 	return out
 }
 
-func column(source string, p identity.Position) identity.Position {
-	lines := strings.Split(source, "\n")
-	p.Column = 1 + len(utf16.Encode([]rune(lines[p.Line-1][:p.Column-1])))
-	return p
+func (r Report) columns() func(string, identity.Position) identity.Position {
+	index := make(map[string][]string)
+	return func(file string, p identity.Position) identity.Position {
+		lines, ok := index[file]
+		if !ok {
+			lines = strings.Split(r.Files[file], "\n")
+			index[file] = lines
+		}
+		prefix := lines[p.Line-1][:p.Column-1]
+		p.Column = 1
+		for _, ch := range prefix {
+			p.Column += utf16.RuneLen(ch)
+		}
+		return p
+	}
 }
 
 func stryker(r Report) object {
@@ -78,6 +103,7 @@ func stryker(r Report) object {
 		Source   string   `json:"source"`
 		Mutants  []object `json:"mutants"`
 	}
+	column := r.columns()
 	files := map[string]*file{}
 	for path, source := range r.Files {
 		files[path] = &file{"go", source, []object{}}
@@ -86,7 +112,7 @@ func stryker(r Report) object {
 		f := files[m.File]
 		v, _ := verdict.Parse(m.Verdict)
 		f.Mutants = append(f.Mutants, object{"id": m.ID, "mutatorName": m.Key.Operator + "/" + m.Key.Variant, "replacement": m.Key.Replacement, "status": v.StrykerStatus(), "statusReason": m.Reason,
-			"location": object{"start": column(f.Source, m.Key.Start), "end": column(f.Source, m.Key.End)}})
+			"location": object{"start": column(m.File, m.Key.Start), "end": column(m.File, m.Key.End)}})
 	}
 	threshold, _ := verdict.ParseThreshold(strings.TrimSuffix(r.Threshold, "%"))
 	low := threshold.Hundredths() / 100
@@ -110,14 +136,14 @@ func uriPath(path string) string {
 }
 
 func sarif(r Report) object {
+	column := r.columns()
 	results := []object{}
 	for _, m := range r.Mutants {
 		level := "note"
 		if m.Verdict == "Survived" || m.Verdict == "Inconclusive" {
 			level = "warning"
 		}
-		source := r.Files[m.File]
-		start, end := column(source, m.Key.Start), column(source, m.Key.End)
+		start, end := column(m.File, m.Key.Start), column(m.File, m.Key.End)
 		loc := object{"artifactLocation": object{"uri": uriPath(m.File)}, "region": object{"startLine": start.Line, "startColumn": start.Column, "endLine": end.Line, "endColumn": end.Column}}
 		results = append(results, object{"ruleId": m.Key.Operator, "level": level, "message": object{"text": m.Verdict + " " + m.ID + ": " + m.Reason},
 			"locations": []object{{"physicalLocation": loc}}, "partialFingerprints": object{"mjulMutantId": m.ID}, "properties": object{"verdict": m.Verdict}})
@@ -164,6 +190,7 @@ func (r Report) JobSummary() ([]byte, error) {
 }
 
 func annotations(r Report) string {
+	column := r.columns()
 	escape := strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A")
 	property := strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A", ":", "%3A", ",", "%2C")
 	var b strings.Builder
@@ -172,7 +199,7 @@ func annotations(r Report) string {
 		if m.Verdict == "Survived" || m.Verdict == "Inconclusive" {
 			level = "warning"
 		}
-		fmt.Fprintf(&b, "::%s file=%s,line=%d,col=%d::%s\n", level, property.Replace(m.File), m.Key.Start.Line, column(r.Files[m.File], m.Key.Start).Column, escape.Replace(m.Verdict+" "+m.ID+" "+m.Reason))
+		fmt.Fprintf(&b, "::%s file=%s,line=%d,col=%d::%s\n", level, property.Replace(m.File), m.Key.Start.Line, column(m.File, m.Key.Start).Column, escape.Replace(m.Verdict+" "+m.ID+" "+m.Reason))
 	}
 	return b.String()
 }

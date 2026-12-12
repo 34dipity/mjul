@@ -23,6 +23,38 @@ func TestReportEncodingsConformToTheirPublishedSchemas(t *testing.T) {
 	}
 	m.Verdict, m.Reason = "Inconclusive", "missing activation record"
 	r := report.Report{SchemaVersion: 1, Shard: "1/1", Files: map[string]string{"sample.go": source}, Selection: []string{m.ID}, Mutants: []report.Mutant{m}, Threshold: "0.00%", Outcome: "incomplete", Skips: []report.Skip{}}
+	t.Run("empty and ignored lists", func(t *testing.T) {
+		schema, err := jsonschema.NewCompiler().Compile("report.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ignored := m
+		ignored.Verdict, ignored.Reason = "Ignored", "excluded by configuration"
+		ignored.Tests, ignored.Runs, ignored.Reproduce = nil, nil, nil
+		for _, mutants := range [][]report.Mutant{{}, {ignored}} {
+			got := r
+			got.Mutants, got.Skips, got.Outcome = mutants, nil, "passed"
+			if len(mutants) == 0 {
+				got.Selection = []string{}
+			}
+			data, err := report.Render(got, "native")
+			if err != nil {
+				t.Fatal(err)
+			}
+			value, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := schema.Validate(value); err != nil {
+				t.Errorf("native report with %d mutants: %v", len(mutants), err)
+			}
+			for _, item := range mutants {
+				if item.Tests != nil || item.Runs != nil || item.Reproduce != nil {
+					t.Error("rendering changed the caller's lists")
+				}
+			}
+		}
+	})
 	for _, tc := range []struct{ format, path, required string }{{"native", "report.json", "mutants"}, {"stryker", "upstream/stryker.json", "files"}, {"sarif", "upstream/sarif.json", "runs"}} {
 		t.Run(tc.format, func(t *testing.T) {
 			schema, err := jsonschema.NewCompiler().Compile(tc.path)

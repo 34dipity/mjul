@@ -238,6 +238,9 @@ func TestValidationRejectsEachInconsistentReportField(t *testing.T) {
 		"patch":            func(r *report.Report) { r.Mutants[0].Diff = "different" },
 		"reason":           func(r *report.Report) { r.Mutants[0].Reason = "" },
 		"threshold":        func(r *report.Report) { r.Threshold = "-1" },
+		"threshold format": func(r *report.Report) { r.Threshold = "10" },
+		"skip line":        func(r *report.Report) { r.Skips = []report.Skip{{Line: -1, Reason: "missing"}} },
+		"skip reason":      func(r *report.Report) { r.Skips = []report.Skip{{File: "p.go"}} },
 		"outcome":          func(r *report.Report) { r.Outcome = "passed" },
 	} {
 		t.Run(name, func(t *testing.T) {

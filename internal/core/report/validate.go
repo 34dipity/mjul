@@ -18,6 +18,11 @@ func (r Report) Validate() error {
 	if r.SchemaVersion != 1 || r.Files == nil || r.Mutants == nil || r.Selection == nil {
 		return errors.New("invalid native report header")
 	}
+	for _, s := range r.Skips {
+		if s.Line < 0 || s.Reason == "" {
+			return fmt.Errorf("invalid skip at %s:%d", s.File, s.Line)
+		}
+	}
 	part, err := shard.Parse(r.Shard)
 	if err != nil {
 		return err
@@ -65,6 +70,9 @@ func (r Report) Validate() error {
 	threshold, err := verdict.ParseThreshold(strings.TrimSuffix(r.Threshold, "%"))
 	if err != nil {
 		return err
+	}
+	if threshold.String() != r.Threshold {
+		return fmt.Errorf("invalid threshold format %q", r.Threshold)
 	}
 	t, err := r.Tally()
 	if err != nil {
