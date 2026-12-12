@@ -12,7 +12,8 @@ mjul's own report carries facts that the schema has no field for, such as witnes
 ## Decision
 
 mjul writes its native report, whose schema it publishes in `schema/`, and projects it into the Stryker schema at the version that it pins.
-`Inconclusive` becomes `Ignored` with the reason in `statusReason`, and every other verdict keeps its name.
+`Inconclusive` becomes `RuntimeError` with the reason in `statusReason`, and every other verdict keeps its name.
+The Stryker metrics count `RuntimeError` as invalid, so both reports give one score.
 
 ## Alternatives
 

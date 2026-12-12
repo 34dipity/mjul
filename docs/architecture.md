@@ -27,23 +27,32 @@ A verdict that the run can't support with an activation witness is `Inconclusive
 
 ## Verdicts and the score
 
+This section is implemented in `internal/core/verdict` and `internal/core/outcome`.
+
 The verdicts form a closed vocabulary.
 
-| Verdict | Meaning | Stryker status | Score |
+| Verdict | Meaning | Stryker status | Bucket |
 | --- | --- | --- | --- |
-| `Killed` | The witness exists and a reaching test failed | `Killed` | detected |
+| `Killed` | The witness exists, and a reaching test failed, the binary ended abnormally, or it exceeded its memory limit | `Killed` | detected |
 | `Timeout` | The run exceeded its limit, and a rerun with twice the limit did too | `Timeout` | detected |
-| `RuntimeError` | The binary failed before any test ran, or exceeded its memory limit | `RuntimeError` | detected |
 | `Survived` | The witness exists and every reaching test passed | `Survived` | undetected |
 | `NoCoverage` | No test reached the mutant in the baseline | `NoCoverage` | undetected |
-| `CompileError` | Type checking or compilation rejected the candidate | `CompileError` | excluded |
+| `CompileError` | Type checking or compilation rejected the candidate | `CompileError` | invalid |
 | `Ignored` | A suppression directive or the configuration excluded the mutant | `Ignored` | excluded |
-| `Inconclusive` | A reached mutant left no witness, or a rerun contradicted the first run | `Ignored` with a reason | excluded |
+| `Inconclusive` | A reached mutant left no witness, or a rerun contradicted the first run | `RuntimeError` with a reason | invalid |
+
+Each Stryker status lands in the bucket that the Stryker metrics give it, which `calculateMetrics.ts` in the `mutation-testing-elements` repository defines.
+Those metrics count `RuntimeError` as invalid, so a crash with a witness is `Killed` with its cause recorded, and `RuntimeError` carries only `Inconclusive`.
 
 The mutation score is the number of detected mutants divided by the number of detected and undetected mutants.
-That definition equals the score that a viewer of the Stryker report computes from the same mutants.
+That definition equals the score that a viewer of the Stryker report computes from the same mutants, and a property test checks the equality over arbitrary verdicts.
 The covered score divides the detected mutants by the detected and surviving mutants.
-`--min-score` applies to the mutation score.
+A score prints as a percentage truncated to two decimals, so a printed score reaches a threshold exactly when the score does.
+A run without a detected or undetected mutant has an undefined score.
+
+`--min-score` takes a percentage from 0 to 100 with at most two decimals and applies to the mutation score in integer arithmetic.
+An undefined score holds every threshold, so a change without a mutant passes.
+A run with an `Inconclusive` verdict or an interruption ends with the incomplete status 4 whatever its score, because its remaining mutants have no conclusive verdict.
 
 ## Pipeline
 

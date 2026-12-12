@@ -12,7 +12,7 @@ A test can pass because it never ran the mutated code, or fail for an unrelated 
 
 The active guard creates a file named after its mutant in the trace directory on its first evaluation, before the mutated code runs.
 Only a run that leaves the file counts as `Killed` or `Survived`.
-A reached mutant without the file, or with a contradicting rerun, gets `Inconclusive`, which the score leaves out.
+A reached mutant without the file, or with a contradicting rerun, gets `Inconclusive`, which the score leaves out and which ends the run as incomplete.
 A guard that can't create its file panics.
 
 ## Alternatives
@@ -22,7 +22,7 @@ Go coverage profiles need a coverage build and can't tell the active site from t
 
 ## Consequences
 
-A flaky test yields `Inconclusive` instead of a false kill or survival.
+A flaky test yields `Inconclusive` instead of a false kill or survival, and the run fails until a test or a suppression settles the mutant.
 
 ## Confirmation
 
