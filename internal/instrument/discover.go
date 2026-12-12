@@ -15,6 +15,7 @@ import (
 
 	"github.com/P4suta/mjul/internal/core/catalog"
 	"github.com/P4suta/mjul/internal/core/identity"
+	"github.com/P4suta/mjul/internal/core/suppress"
 )
 
 type File struct {
@@ -106,6 +107,7 @@ func (c Candidate) Key() identity.Key {
 type Discovery struct {
 	Candidates []Candidate
 	Skips      []Skip
+	Rules      []suppress.Rule
 }
 
 type TypeError struct {
@@ -141,6 +143,7 @@ func Discover(p Package, selection catalog.Selection) (Discovery, error) {
 		return Discovery{}, &TypeError{Errors: typeErrors}
 	}
 	var d Discovery
+	var directiveErrors []error
 	for i, f := range files {
 		w := walker{
 			pkg:       p,
@@ -156,6 +159,10 @@ func Discover(p Package, selection catalog.Selection) (Discovery, error) {
 		if err := w.walkFile(); err != nil {
 			return Discovery{}, err
 		}
+		directiveErrors = append(directiveErrors, w.directiveErrors...)
+	}
+	if len(directiveErrors) > 0 {
+		return Discovery{}, errors.Join(directiveErrors...)
 	}
 	slices.SortStableFunc(d.Candidates, func(a, b Candidate) int {
 		return cmp.Or(cmp.Compare(a.file, b.file), cmp.Compare(a.start, b.start), cmp.Compare(a.operator, b.operator), cmp.Compare(a.variant, b.variant))
@@ -179,6 +186,8 @@ type walker struct {
 	tails     map[ast.Stmt]bool
 	skips     []sortedSkip
 	err       error
+
+	directiveErrors []error
 }
 
 type read struct {
@@ -211,6 +220,7 @@ func (w *walker) walkFile() error {
 		w.visit(n)
 		return w.err == nil
 	})
+	w.directiveErrors = w.directives()
 	slices.SortStableFunc(w.skips, func(a, b sortedSkip) int {
 		return cmp.Or(cmp.Compare(a.start, b.start), cmp.Compare(a.skip.Operator, b.skip.Operator), cmp.Compare(a.index, b.index))
 	})

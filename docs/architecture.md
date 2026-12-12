@@ -181,7 +181,11 @@ A mutant passes when its span holds a changed line.
 The suppressions live in `internal/core/suppress`.
 A directive is a line comment `//mjul:ignore <targets> <reason>`, where the targets are a comma-separated list of operators, `operator/variant` pairs, or `*` for every operator.
 mjul refuses any other comment that starts with `mjul:`, so a misspelled or block-comment directive can't pass unnoticed.
-The instrumenter decides which lines a directive covers, and a mutant falls under a directive when its span shares a line with them.
+`internal/instrument` decides which lines a directive covers, and a mutant falls under a directive when its span shares a line with them.
+A directive that follows code on its line covers that line.
+A directive on a line of its own covers the outermost node that starts first after its comment group, within the block that holds the comment.
+That node is a statement, a declaration, or a composite literal element, and a directive before the package clause covers the whole file.
+A directive that no code follows covers only its own line, so the check for unused rules reports it.
 A setting in the configuration names files by pattern or mutants by identifier, narrows file patterns to targets, and requires a reason.
 Each covered mutant becomes `Ignored` with the reason of the first rule that covers it, directives before settings.
 The check for unused rules runs over every candidate that discovery found, before the profile and the filters narrow them, so that `--since` doesn't make a rule look unused.
