@@ -713,7 +713,7 @@ static int identity(int n) { return n; }
 */
 import "C"
 func Increment(n int) int {
-	v, _ := C.identity(C.int(n))
+	v, _ := (((C.identity)(C.int(n))))
 	return int(v + C.STEP)
 }
 `

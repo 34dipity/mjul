@@ -32,8 +32,10 @@ func (c *checked) bindCgo(pkg *types.Package) func() {
 			name := s.Sel.Name
 			names[s.Sel] = name
 			s.Sel.Name = cgoValue + name
-			if call, ok := stack[len(stack)-1].(*ast.CallExpr); ok && call.Fun == s {
-				if wantsErrno(stack[len(stack)-2]) {
+			parent, outer := parentOutsideParens(stack)
+			if call, ok := parent.(*ast.CallExpr); ok && ast.Unparen(call.Fun) == s {
+				target, _ := parentOutsideParens(outer)
+				if wantsErrno(target) {
 					s.Sel.Name = cgoPair + name
 				}
 			} else if pkg.Scope().Lookup(cgoPointer+name) != nil {
@@ -47,6 +49,15 @@ func (c *checked) bindCgo(pkg *types.Package) func() {
 			id.Name = name
 		}
 	}
+}
+
+func parentOutsideParens(stack []ast.Node) (ast.Node, []ast.Node) {
+	for i, node := range slices.Backward(stack) {
+		if _, paren := node.(*ast.ParenExpr); !paren {
+			return node, stack[:i]
+		}
+	}
+	return nil, nil
 }
 
 func wantsErrno(n ast.Node) bool {

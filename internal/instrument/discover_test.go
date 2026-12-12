@@ -1444,8 +1444,9 @@ var ordinary int
 import "C"
 const step, scale, tag = C.step, C.scale, C.tag
 var pointer, allocated *byte = C.inc, C.malloc(1)
-var incremented, callErr = C.inc(C.current)
-var single = C.inc(C.current)
+var incremented, callErr = ((C.inc(C.current)))
+var direct, directErr = C.inc(C.current)
+var single = (C.inc(C.current))
 var a, b = C.inc(single), C.inc(incremented)
 type item struct{ n int }
 func add(n int) int {
@@ -1454,7 +1455,7 @@ func add(n int) int {
 	left, right := C.inc(a), C.inc(b)
 	_ = C.inc(left)
 	_ = C.inc(right)
-	next, err := C.inc(C.current)
+	next, err := ((C.inc))(C.current)
 	if err != nil { return n }
 	return int(C.inc(next) + C.value)
 }
