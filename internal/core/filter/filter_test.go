@@ -26,6 +26,10 @@ func TestGlobMatchesSegmentsAndAnyNumberOfThemForDoubleStar(t *testing.T) {
 		{"cmd/*/main.go", []string{"cmd/x/main.go"}, []string{"cmd/x/y/main.go", "cmd/main.go"}},
 		{"[ab].go", []string{"a.go", "b.go"}, []string{"c.go"}},
 		{"**", []string{"a.go", "x/y.go"}, nil},
+		{`dir/\[draft\].go`, []string{"dir/[draft].go"}, []string{"dir/d.go"}},
+		{`\**.go`, []string{"*.go", "*x.go"}, []string{"x.go"}},
+		{`*\*.go`, []string{"*.go", "x*.go"}, []string{"x.go"}},
+		{`[*][*].go`, []string{"**.go"}, []string{"x.go"}},
 	}
 	for _, c := range cases {
 		g, err := filter.ParseGlob(c.pattern)
@@ -50,7 +54,7 @@ func TestGlobMatchesSegmentsAndAnyNumberOfThemForDoubleStar(t *testing.T) {
 }
 
 func TestParseGlobRefusesMalformedPatterns(t *testing.T) {
-	for _, p := range []string{"", "/a", "a/", "a//b", "../a", "a/../b", "./a", "a/.", "a/[", "a**b", `a\b`} {
+	for _, p := range []string{"", "/a", "a/", "a//b", "../a", "a/../b", "./a", "a/.", "a/[", "a**b", `a\`, `a\/b`, `\***`} {
 		_, err := filter.ParseGlob(p)
 		var invalid *filter.GlobError
 		if !errors.As(err, &invalid) || invalid.Pattern != p || invalid.Reason == "" {
@@ -216,6 +220,9 @@ func TestParseDiffRefusesACorruptDiff(t *testing.T) {
 		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n+c\n",
 		"diff --git a/x b/x\n--- a/x\n+++ \"b/x\n@@ -1 +1 @@\n-a\n+b\n",
 		"@@ -1 +1 @@\n-a\n+b\n",
+		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n+++ b/y\n@@ -3 +3 @@\n-c\n+d\n",
+		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n--- a/y\n",
+		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\nindex 1..2 100644\n",
 	} {
 		_, err := filter.ParseDiff([]byte(diff))
 		var corrupt *filter.DiffError

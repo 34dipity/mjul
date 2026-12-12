@@ -31,27 +31,52 @@ func globProblem(p string) string {
 	switch {
 	case p == "":
 		return "is empty"
-	case strings.Contains(p, `\`):
-		return "holds a backslash; separate segments with slashes"
 	case strings.HasPrefix(p, "/"):
 		return "is absolute; write it relative to the directory that mjul runs in"
 	case strings.HasSuffix(p, "/"):
 		return "ends with a slash; write dir/** for a directory"
 	}
 	for _, segment := range strings.Split(p, "/") {
-		switch {
-		case segment == "":
+		switch segment {
+		case "":
 			return "holds an empty segment"
-		case segment == "." || segment == "..":
+		case ".", "..":
 			return "holds a . or .. segment"
-		case segment != "**" && strings.Contains(segment, "**"):
-			return "holds ** inside a segment; ** must be a whole segment"
 		}
 		if _, err := path.Match(segment, ""); err != nil {
 			return "holds the malformed segment " + strconv.Quote(segment)
 		}
+		if segment != "**" && holdsDoubleStar(segment) {
+			return "holds ** inside a segment; ** must be a whole segment"
+		}
 	}
 	return ""
+}
+
+func holdsDoubleStar(segment string) bool {
+	star := false
+	for i := 0; i < len(segment); i++ {
+		switch segment[i] {
+		case '\\':
+			i++
+			star = false
+		case '[':
+			for i++; i < len(segment) && segment[i] != ']'; i++ {
+				if segment[i] == '\\' {
+					i++
+				}
+			}
+			star = false
+		case '*':
+			if star {
+				return true
+			}
+			star = true
+		default:
+			star = false
+		}
+	}
+	return false
 }
 
 func ParseGlob(p string) (Glob, error) {
@@ -184,6 +209,7 @@ type diffParser struct {
 	changes        Changes
 	file           string
 	inFile         bool
+	inHeaders      bool
 	removed, added int
 	next           int
 	number         int
@@ -218,9 +244,11 @@ func (p *diffParser) line(text string) error {
 	switch {
 	case strings.HasPrefix(text, `\ `):
 	case strings.HasPrefix(text, "diff --git "):
-		p.inFile, p.file = true, ""
+		p.inFile, p.inHeaders, p.file = true, true, ""
 	case !p.inFile:
 		return p.fail("text outside a file section")
+	case !p.inHeaders && !strings.HasPrefix(text, "@@"):
+		return p.fail("a line after a complete hunk starts neither a hunk nor a file section")
 	case strings.HasPrefix(text, "+++ "):
 		name, ok := newPath(text)
 		if !ok {
@@ -240,7 +268,7 @@ func (p *diffParser) line(text string) error {
 		if err != nil || p.removed < 0 || p.added < 0 {
 			return p.fail("the hunk header is malformed")
 		}
-		p.next, p.removedSeen, p.addedSeen = start, 0, 0
+		p.next, p.removedSeen, p.addedSeen, p.inHeaders = start, 0, 0, false
 	case strings.HasPrefix(text, "+"), strings.HasPrefix(text, "-") && !strings.HasPrefix(text, "--- "):
 		return p.fail("a hunk line exceeds the stated length")
 	}

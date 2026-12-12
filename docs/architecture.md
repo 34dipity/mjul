@@ -166,10 +166,12 @@ A suppression without a reason, and a suppression that matches no mutant, end th
 
 The filters live in `internal/core/filter`.
 A file pattern is a slash-separated path whose segments follow `path.Match`, and a `**` segment matches any number of segments.
+A backslash escapes the next character as `path.Match` defines, so `\[draft\].go` matches the file `[draft].go`.
 A file passes when an include pattern matches it, or when there is no include pattern, and no exclude pattern matches it.
 A file pattern or a `--mutant` identifier that matches nothing ends the run with a usage error, because a pattern that matches nothing is almost always a typo.
 `--since` parses the output of `git diff --unified=0` into the changed lines of the new tree, and it counts every line of an untracked file as changed.
-The parser compares each hunk with the lengths its header states, so a truncated diff fails instead of dropping lines.
+The parser compares each hunk with the lengths its header states, so a diff that ends inside a hunk fails instead of dropping lines.
+After a file's first hunk, only another hunk or the next file section may follow, so an excess line that looks like a file header fails too.
 A mutant passes when its span holds a changed line.
 
 ### Execute
