@@ -1,7 +1,7 @@
 # Architecture
 
 This document describes the intended design of mjul, a mutation testing tool for Go modules.
-No product code exists yet, so every behavior here is a design commitment unless a section says that it is implemented.
+Only the pure core under `internal/core` exists so far, so every other behavior here is a design commitment until its section names the package that implements it.
 The records under `docs/adr/` explain the main decisions, and later work rewrites this document in place.
 
 Six throwaway experiments outside the repository tested the design on 2026-12-12, on macOS arm64 with Go 1.27.5.
@@ -167,9 +167,9 @@ A suppression without a reason, and a suppression that matches no mutant, end th
 The filters live in `internal/core/filter`.
 A file pattern is a slash-separated path whose segments follow `path.Match`, and a `**` segment matches any number of segments.
 A file passes when an include pattern matches it, or when there is no include pattern, and no exclude pattern matches it.
-A file pattern or a `--mutant` identifier that matches nothing ends the run with a usage error, because it is almost always a typo.
+A file pattern or a `--mutant` identifier that matches nothing ends the run with a usage error, because a pattern that matches nothing is almost always a typo.
 `--since` parses the output of `git diff --unified=0` into the changed lines of the new tree, and it counts every line of an untracked file as changed.
-The parser checks each hunk against the lengths its header states, so a truncated diff fails instead of dropping lines.
+The parser compares each hunk with the lengths its header states, so a truncated diff fails instead of dropping lines.
 A mutant passes when its span holds a changed line.
 
 ### Execute
