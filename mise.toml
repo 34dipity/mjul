@@ -1,5 +1,6 @@
 [tools]
 go = "1.27.5"
+goreleaser = { version = "2.18.3", lazy = true }
 golangci-lint = "2.16.0"
 lefthook = "2.3.2"
 actionlint = "1.7.12"
@@ -32,3 +33,27 @@ run = "go run ./tools/gates format"
 [tasks.test]
 description = "Run the unit, property, and contract tests"
 run = "go test -count=1 ./..."
+
+[tasks.e2e]
+description = "Run the tests that start the pinned Go toolchain on temporary modules"
+run = "go test -count=1 -tags e2e ./..."
+
+[tasks.soundness]
+description = "Check that every mutant in the soundness corpus behaves like its patch and the original binary like the source"
+run = "go test -count=1 -tags soundness ./internal/soundness/..."
+
+[tasks.proofs]
+description = "Check the campaign invariants with the pinned Lean toolchain"
+run = "lean --run proofs/Campaign.lean"
+
+[tasks.fuzz]
+description = "Exercise the instrumenter with two fuzz workers for 45 seconds"
+run = "go test -run '^$' -fuzz '^FuzzEmbedKeepsAPackageValidAndItsLinesInPlace$' -fuzztime=45s -parallel=2 ./internal/instrument"
+
+[tasks.mutation]
+description = "Run every operator and check the surviving mutations"
+run = ["go run . run --profile all --workers 2", "go run ./tools/mutation"]
+
+[tasks.snapshot]
+description = "Build local candidate archives and their SHA-256 checksums"
+run = ["goreleaser check", "goreleaser release --snapshot"]

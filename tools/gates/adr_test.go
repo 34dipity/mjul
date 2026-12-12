@@ -41,6 +41,20 @@ func TestCheckRecordAcceptsAValidRecord(t *testing.T) {
 	}
 }
 
+func TestRecordDiagnosticsPointToTheSourceLine(t *testing.T) {
+	changed := strings.Replace(validRecord, "date: 2026-12-12", "extra: unused\ndate: 2026-12-12", 1)
+	changed = strings.Replace(changed, "A reader needs the problem.", "", 1)
+	lines := strings.Split(changed, "\n")
+	found := checkRecord(recordPath, []byte(changed))
+	for rule, line := range map[string]int{"front-matter": 3, "empty-section": slices.Index(lines, "## Context") + 1} {
+		if !slices.ContainsFunc(found, func(f finding) bool {
+			return f.path == recordPath && f.rule == rule && f.line == line && f.message != ""
+		}) {
+			t.Errorf("missing %s finding on line %d: %v", rule, line, found)
+		}
+	}
+}
+
 func TestCheckRecordAcceptsEveryStatusAndASuccessorLink(t *testing.T) {
 	for _, status := range []string{"proposed", "accepted", "deprecated"} {
 		record := strings.Replace(validRecord, "status: proposed", "status: "+status, 1)
@@ -108,6 +122,22 @@ func TestRecordWordsCountTokensHoldingALetterOrDigit(t *testing.T) {
 	}
 }
 
+func TestFrontMatterReportsMultipleIndependentDefectsAtTheirSourceLines(t *testing.T) {
+	text := strings.Replace(validRecord, "status: proposed", "malformed field\nstatus: proposed\nstatus: proposed", 1)
+	findings := checkRecord(recordPath, []byte(text))
+	var reported []int
+	for _, f := range findings {
+		if f.rule != "front-matter" {
+			t.Errorf("valid status and date reported %s", f)
+			continue
+		}
+		reported = append(reported, f.line)
+	}
+	if !slices.Equal(reported, []int{2, 4}) {
+		t.Errorf("front-matter findings are on lines %v, want 2 and 4", reported)
+	}
+}
+
 func TestTheWordBudgetAdmitsTwoHundredWordsAndRefusesTwoHundredAndOne(t *testing.T) {
 	base := recordWords(validRecord)
 	filler := func(n int) string {
@@ -131,6 +161,41 @@ func TestRecordSlugJoinsLowercaseWords(t *testing.T) {
 	for title, want := range cases {
 		if got := recordSlug(title); got != want {
 			t.Errorf("recordSlug(%q) = %q, want %q", title, got, want)
+		}
+	}
+}
+
+func TestRecordBoundariesPreserveLineNumbersAndSuccessorNames(t *testing.T) {
+	padded := validRecord + strings.Repeat("字", recordCharacterLimit-recordCharacters(validRecord))
+	if got := checkRecord(recordPath, []byte(padded)); len(got) != 0 {
+		t.Errorf("record at the character limit: %v", got)
+	}
+	if got := rules(checkRecord(recordPath, []byte(padded+"字"))); !slices.Equal(got, []string{"character-budget"}) {
+		t.Errorf("overlong record: %v", got)
+	}
+	revised := strings.Replace(validRecord, "status: proposed", "status: amended\nchanged_by: [ first, , second, ]", 1)
+	if r := parseRecord(recordPath, revised); len(r.findings) != 0 || !slices.Equal(r.changedBy, []string{"first", "second"}) {
+		t.Errorf("successor names: %+v", r)
+	}
+	fenced := strings.Replace(validRecord, "The record states", "~~~\n## Ignored\n~~~\nThe record states", 1)
+	if got := checkRecord(recordPath, []byte(fenced)); len(got) != 0 {
+		t.Errorf("fenced heading changed the sections: %v", got)
+	}
+	for _, tc := range []struct {
+		text, rule, message string
+		line                int
+	}{
+		{strings.TrimPrefix(validRecord, "---\n"), "front-matter", "start the record", 1},
+		{strings.Replace(validRecord, "date: 2026-12-12\n", "", 1), "date", "needs a date", 1},
+		{strings.Replace(validRecord, "# Keep", "# Make", 1), "file-name", "make-the-record", 5},
+		{strings.Replace(validRecord, "# Keep the record short\n", "", 1), "file-name", "start the body", 5},
+		{strings.Replace(validRecord, "## Context", "## Setting", 1), "sections", "Setting", 5},
+	} {
+		got := checkRecord(recordPath, []byte(tc.text))
+		if !slices.ContainsFunc(got, func(f finding) bool {
+			return f.rule == tc.rule && f.line == tc.line && strings.Contains(f.message, tc.message)
+		}) {
+			t.Errorf("missing %s on line %d: %v", tc.message, tc.line, got)
 		}
 	}
 }

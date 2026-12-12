@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -63,6 +64,30 @@ func TestApplyReplacesTheSpanAndDiffRendersAUnifiedHunk(t *testing.T) {
 		want        string
 	}{
 		{
+			name: "append an identical line", source: "a\n", original: "a\n", replacement: "a\na\n",
+			want: "--- a/pkg/f.go\n+++ b/pkg/f.go\n@@ -1,1 +1,2 @@\n a\n+a\n",
+		},
+		{
+			name: "delete a repeated line", source: "a\na\n", original: "a\n", replacement: "",
+			want: "--- a/pkg/f.go\n+++ b/pkg/f.go\n@@ -1,2 +1,1 @@\n a\n-a\n",
+		},
+		{
+			name: "append one full line", source: "a\n", original: "a\n", replacement: "a\nb\n",
+			want: "--- a/pkg/f.go\n+++ b/pkg/f.go\n@@ -1,1 +1,2 @@\n a\n+b\n",
+		},
+		{
+			name: "remove the last full line", source: "a\nb\n", original: "b\n", replacement: "",
+			want: "--- a/pkg/f.go\n+++ b/pkg/f.go\n@@ -1,2 +1,1 @@\n a\n-b\n",
+		},
+		{
+			name: "prepend one full line", source: "a\n", original: "a\n", replacement: "b\na\n",
+			want: "--- a/pkg/f.go\n+++ b/pkg/f.go\n@@ -1,1 +1,2 @@\n+b\n a\n",
+		},
+		{
+			name: "remove the first full line", source: "b\na\n", original: "b\n", replacement: "",
+			want: "--- a/pkg/f.go\n+++ b/pkg/f.go\n@@ -1,2 +1,1 @@\n-b\n a\n",
+		},
+		{
 			name: "one line", source: ten, original: "a + b", replacement: "a - b",
 			want: "--- a/pkg/f.go\n+++ b/pkg/f.go\n@@ -3,7 +3,7 @@\n func f(a, b int) int {\n \tx := 1\n \ty := 2\n-\treturn a + b\n+\treturn a - b\n }\n \n func g() {}\n",
 		},
@@ -110,6 +135,27 @@ func TestApplyRefusesAPositionOutsideTheSource(t *testing.T) {
 		if !errors.As(err, &outside) {
 			t.Errorf("Apply(%q) error = %v, want a PositionError", shifted, err)
 		}
+	}
+	laterLine := keyAt(t, "a\nb\nc\n", "c", "d")
+	_, err := patch.Apply([]byte("a\nb"), laterLine)
+	var outside *patch.PositionError
+	if !errors.As(err, &outside) || outside.Position != laterLine.Fields().Start || outside.Lines != 2 || !strings.Contains(err.Error(), "position 3:1") {
+		t.Errorf("absent start line returned %v, want the first invalid position", err)
+	}
+}
+
+func TestApplyRejectsAnEndColumnBeyondTheLastLine(t *testing.T) {
+	const source = "first\nlast"
+	fields := keyAt(t, source, "last", "end").Fields()
+	fields.End.Column = math.MaxInt
+	k, err := identity.NewKey(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = patch.Apply([]byte(source), k)
+	var outside *patch.PositionError
+	if !errors.As(err, &outside) || outside.Position != fields.End {
+		t.Fatalf("Apply returned %v for an out-of-range end column", err)
 	}
 }
 
@@ -294,4 +340,13 @@ func TestEveryHunkMatchesTheSourceAndThePatchedLinesAtItsStatedStart(t *testing.
 			t.Fatalf("the diff shows no change\n%s", diff)
 		}
 	})
+}
+
+func TestColumnCannotCrossThePhysicalNewline(t *testing.T) {
+	k := keyAt(t, "first\nabc+\nxyz", "+", "-")
+	_, err := patch.Apply([]byte("first\na\nb+\nxyz"), k)
+	var bad *patch.PositionError
+	if !errors.As(err, &bad) || bad.Position != k.Fields().Start {
+		t.Errorf("column on the next line returned %v", err)
+	}
 }

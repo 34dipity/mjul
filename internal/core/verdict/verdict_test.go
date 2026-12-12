@@ -3,6 +3,7 @@ package verdict_test
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -61,7 +62,7 @@ func TestParseRefusesAnythingButAVerdictName(t *testing.T) {
 	for _, s := range []string{"", "killed", "KILLED", "RuntimeError", "Pending", " Killed"} {
 		_, err := verdict.Parse(s)
 		var unknown *verdict.UnknownError
-		if !errors.As(err, &unknown) || unknown.Name != s {
+		if !errors.As(err, &unknown) || unknown.Name != s || !strings.Contains(err.Error(), "is not a verdict") {
 			t.Errorf("Parse(%q) error = %v, want an UnknownError naming it", s, err)
 		}
 	}
@@ -70,7 +71,7 @@ func TestParseRefusesAnythingButAVerdictName(t *testing.T) {
 func TestCountRefusesAValueOutsideTheVocabulary(t *testing.T) {
 	_, err := verdict.Count([]verdict.Verdict{verdict.Killed, verdict.Verdict(0)})
 	var outside *verdict.OutsideError
-	if !errors.As(err, &outside) || outside.Index != 1 {
+	if !errors.As(err, &outside) || outside.Index != 1 || !strings.Contains(err.Error(), "verdict 0 at index 1") {
 		t.Fatalf("Count error = %v, want an OutsideError at index 1", err)
 	}
 }
@@ -190,7 +191,7 @@ func TestParseThresholdRefusesEveryOtherString(t *testing.T) {
 	} {
 		_, err := verdict.ParseThreshold(input)
 		var invalid *verdict.ThresholdError
-		if !errors.As(err, &invalid) || invalid.Input != input {
+		if !errors.As(err, &invalid) || invalid.Input != input || !strings.Contains(err.Error(), "from 0 to 100") {
 			t.Errorf("ParseThreshold(%q) error = %v, want a ThresholdError naming it", input, err)
 		}
 	}
@@ -264,18 +265,33 @@ func TestAThresholdIsMetExactlyWhenThePrintedScoreReachesIt(t *testing.T) {
 }
 
 func TestEveryJudgmentAndBucketHasADistinctName(t *testing.T) {
-	names := map[string]bool{}
-	for _, j := range verdict.Judgments() {
-		names[j.String()] = true
+	if verdict.Judgment(-1).String() != "Judgment(-1)" || verdict.Bucket(-1).String() != "Bucket(-1)" || verdict.Verdict(-1).String() != "Verdict(-1)" {
+		t.Error("unknown values must identify their type and numeric value")
 	}
-	if len(names) != 3 {
+	names := []string{}
+	for _, j := range verdict.Judgments() {
+		names = append(names, j.String())
+	}
+	if !slices.Equal(names, []string{"met", "missed", "vacuous"}) {
 		t.Errorf("judgment names %v", names)
 	}
-	names = map[string]bool{}
+	names = nil
 	for _, b := range verdict.Buckets() {
-		names[b.String()] = true
+		names = append(names, b.String())
 	}
-	if len(names) != 4 {
+	if !slices.Equal(names, []string{"detected", "undetected", "invalid", "excluded"}) {
 		t.Errorf("bucket names %v", names)
+	}
+}
+
+func TestUnknownVerdictsHaveNoCount(t *testing.T) {
+	counts, err := verdict.Count([]verdict.Verdict{verdict.Killed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []verdict.Verdict{0, verdict.Inconclusive + 1} {
+		if n := counts.Of(v); n != 0 {
+			t.Errorf("unknown verdict %d counted %d times", v, n)
+		}
 	}
 }

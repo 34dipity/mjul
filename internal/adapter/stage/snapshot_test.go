@@ -1,0 +1,394 @@
+package stage
+
+import (
+	"crypto/sha256"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestDuplicateRefusesMissingInputsAndNeverReplacesAnExistingCopy(t *testing.T) {
+	root := t.TempDir()
+	source, destination := filepath.Join(root, "source"), filepath.Join(root, "copy")
+	if err := duplicate(source, destination); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing source returned %v", err)
+	}
+	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing input left a destination: %v", err)
+	}
+	if err := os.WriteFile(source, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(destination, []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := duplicate(source, destination); !errors.Is(err, os.ErrExist) {
+		t.Errorf("existing destination returned %v", err)
+	}
+	if got, err := os.ReadFile(destination); err != nil || string(got) != "existing" {
+		t.Errorf("existing destination changed to %q: %v", got, err)
+	}
+}
+
+func TestPrivateSnapshotErrorsPreserveTheFileThatBlockedCreation(t *testing.T) {
+	root := t.TempDir()
+	obstruction := filepath.Join(root, "inputs")
+	if err := os.WriteFile(obstruction, []byte("occupied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := capture(layout{base: root}, obstruction); !errors.Is(err, os.ErrExist) {
+		t.Errorf("snapshot creation over an existing file returned %v", err)
+	}
+	if got, err := os.ReadFile(obstruction); err != nil || string(got) != "occupied" {
+		t.Errorf("snapshot creation damaged the existing file: %q, %v", got, err)
+	}
+}
+
+func TestOverlappingWorkspaceInputsKeepEverySiblingAndOneCopyOfEachFile(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "vendor-module")
+	if err := os.Mkdir(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	files := []string{"a.go", "z.go", filepath.Join("vendor-module", "main.go")}
+	for _, rel := range files {
+		if err := os.WriteFile(filepath.Join(root, rel), []byte(rel), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed := filepath.Join(t.TempDir(), "seed")
+	snap, err := capture(layout{base: root, dir: root, inputs: []string{filepath.Join(root, "a.go"), nested, root}}, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range files {
+		got, ok := snap[rel]
+		if !ok || got.sum != sha256.Sum256([]byte(rel)) {
+			t.Errorf("snapshot missing the original contents of %s", rel)
+		}
+	}
+	if entries, err := os.ReadDir(seed); err != nil || len(entries) != len(files) {
+		t.Errorf("private seed has %v, %v, want %d files", entries, err, len(files))
+	}
+}
+
+func TestSnapshotsReportUnreadableSourcesAtTheirOriginalPath(t *testing.T) {
+	root := t.TempDir()
+	missing := filepath.Join(root, "missing.go")
+	if _, err := digest(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("digest of a missing file returned %v", err)
+	}
+	if _, err := digest(root); err == nil {
+		t.Error("digested a directory as a regular file")
+	}
+	_, err := capture(layout{base: root, dir: root, inputs: []string{missing}}, filepath.Join(t.TempDir(), "seed"))
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || pathErr.Path != missing {
+		t.Errorf("capturing a missing source returned %v, want its original path", err)
+	}
+}
+
+func TestSnapshotOfAGitWorktreeKeepsFilesBesideTheGitFile(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{".git", "go.mod", "source.go"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := capture(layout{base: root, dir: root, inputs: []string{root}}, filepath.Join(t.TempDir(), "seed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := files[".git"]; exists {
+		t.Error("copied worktree Git metadata")
+	}
+	for _, name := range []string{"go.mod", "source.go"} {
+		got, err := os.ReadFile(files[name].path)
+		if err != nil || string(got) != name {
+			t.Errorf("captured %s = %q, %v", name, got, err)
+		}
+	}
+}
+
+func TestRestoringAnUnmodifiedSourcePreservesTheExistingFile(t *testing.T) {
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "source.go"), []byte("package example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := capture(layout{base: source, dir: source, inputs: []string{source}}, filepath.Join(t.TempDir(), "seed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := t.TempDir()
+	if err := files.restore(worker); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(worker, "source.go")
+	opened, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := opened.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	before, err := opened.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := files.restore(worker); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(path)
+	if err != nil || !os.SameFile(before, after) {
+		t.Errorf("restore replaced an unchanged worker file: %v", err)
+	}
+}
+
+func TestRemovingAPrivateTreeLeavesLinkedTargetsAlone(t *testing.T) {
+	dir, target := t.TempDir(), t.TempDir()
+	tree := filepath.Join(dir, "worker")
+	if err := os.Mkdir(tree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(tree, "linked")); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
+			t.Skipf("creating a directory link requires permission: %v", err)
+		}
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := removeTree(tree); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after, err := os.Stat(target)
+	if err != nil || before.Mode() != after.Mode() || !os.SameFile(before, after) {
+		t.Errorf("deleting the private tree changed its link target: %v, %v", after, err)
+	}
+}
+
+func TestRestorePropagatesMissingSeedsAndLeavesUnknownTimesAlone(t *testing.T) {
+	root := t.TempDir()
+	path := sourceFile(t, root, "file", "contents")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (entry{mode: 0o600}).metadata(path); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := os.Stat(path); err != nil || !after.ModTime().Equal(before.ModTime()) {
+		t.Errorf("unspecified time changed from %v to %v, %v", before.ModTime(), after, err)
+	}
+	missing := filepath.Join(root, "missing")
+	s := snapshot{".": {mode: os.ModeDir | 0o700}, "file": {mode: 0o600, path: missing}}
+	if err := s.restore(root); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), missing) {
+		t.Errorf("missing seed error = %v", err)
+	}
+}
+
+func TestRestoreRefusesInvalidLinksAndPreservesConflictingDirectories(t *testing.T) {
+	root := t.TempDir()
+	name := sourceFile(t, root, "file", "private")
+	link := entry{mode: os.ModeSymlink, path: "file"}
+	if err := link.restore(name); err == nil {
+		t.Fatal("replaced a regular file while updating a link")
+	}
+	original := entry{mode: 0o600, path: name}
+	var why *os.PathError
+	if err := original.restore(root); !errors.As(err, &why) || why.Path != root || why.Op != "remove" {
+		t.Errorf("unexpected error for an occupied directory: %v", err)
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matching := entry{mode: info.Mode().Perm(), mtime: info.ModTime(), path: name}
+	if err := matching.restore(root); !errors.As(err, &why) || why.Path != root || why.Op == "remove" {
+		t.Errorf("lost the error reading an unexpected directory: %v", err)
+	}
+	if got, err := os.ReadFile(name); err != nil || string(got) != "private" {
+		t.Fatalf("lost the conflicting directory's files: %q, %v", got, err)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	blocked := filepath.Join(name, "child")
+	for _, restore := range []func(string) error{original.restore, snapshot{}.restore, removeTree} {
+		if err := restore(blocked); !errors.As(err, &why) || why.Op != "lstat" || why.Path != blocked {
+			t.Errorf("lost the first path error: %v", err)
+		}
+	}
+	dir := t.TempDir()
+	long := strings.Repeat("a", 1024)
+	s := snapshot{".": {mode: os.ModeDir | 0o700}, long: {mode: os.ModeDir | 0o700}}
+	if err := s.restore(dir); !errors.As(err, &why) || why.Op != "mkdir" || why.Path != filepath.Join(dir, long) {
+		t.Errorf("invalid directory name returned %v", err)
+	}
+}
+
+func TestDirectoryModeAllowsRestoringChildrenAndRevertsAfterwards(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows directory permissions do not enforce Unix write bits")
+	}
+	dir := t.TempDir()
+	seed := sourceFile(t, t.TempDir(), "seed", "source")
+	s := snapshot{".": {mode: os.ModeDir | 0o500}, "restored": {mode: 0o600, path: seed}}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := s.restore(dir); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o500 {
+		t.Errorf("original directory permissions were lost: %v, %v", info, err)
+	}
+}
+
+func TestPrepareRejectsPathsWithoutACommonBase(t *testing.T) {
+	base := t.TempDir()
+	for _, l := range []layout{
+		{base: base, dir: "relative"},
+		{base: base, dir: base, workFile: "relative"},
+		{base: base, dir: base, modules: []string{"relative"}},
+	} {
+		s := Stage{WorkDir: t.TempDir(), Tree: t.TempDir()}
+		if err := s.prepare(l); err == nil || s.files != nil {
+			t.Errorf("prepared inconsistent layout %v: %v", l, err)
+		}
+	}
+	if _, err := capture(layout{base: "relative", inputs: []string{base}}, filepath.Join(t.TempDir(), "seed")); err == nil {
+		t.Error("captured inputs outside the layout")
+	}
+	s := Stage{WorkDir: filepath.Join(t.TempDir(), "missing"), Tree: t.TempDir()}
+	if err := s.prepare(layout{base: base, dir: base}); !errors.Is(err, os.ErrNotExist) || s.session != "" {
+		t.Errorf("session %q, %v", s.session, err)
+	}
+}
+
+func TestCaptureReportsADanglingRelativeSymlink(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink("missing", link); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
+			t.Skipf("symbolic links require permission: %v", err)
+		}
+		t.Fatal(err)
+	}
+	_, err := capture(layout{dir: dir, base: dir, inputs: []string{dir}}, filepath.Join(t.TempDir(), "seed"))
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing link target returned %v", err)
+	}
+}
+
+func TestRestoreReportsTheFirstFilesystemFailure(t *testing.T) {
+	root := sourceDir(t)
+	missing := filepath.Join(root, "missing")
+	var cause *os.PathError
+	if _, err := inspect(missing, "off", ""); !errors.As(err, &cause) || cause.Path != missing {
+		t.Errorf("missing project: %v", err)
+	}
+	absent := entry{mode: 0o600, mtime: time.Unix(1, 0)}
+	if err := absent.metadata(missing); !errors.As(err, &cause) || cause.Path != missing || cause.Op == "chmod" {
+		t.Errorf("missing time target: %v", err)
+	}
+	source := sourceFile(t, root, "source", "payload")
+	path := filepath.Join(root, "target")
+	mtime := time.Unix(1700000000, 0)
+	files := snapshot{".": {mode: os.ModeDir | 0o700}, "copy": {path: source, mode: 0o600, mtime: mtime}}
+	if err := files.restore(path); err != nil {
+		t.Fatal(err)
+	}
+	copyInfo, err := os.Stat(filepath.Join(path, "copy"))
+	if err != nil || !copyInfo.ModTime().Equal(mtime) {
+		t.Errorf("restored file timestamp: %v, %v", copyInfo, err)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if err := os.Symlink("missing", filepath.Join(root, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(root, "alias", "cache")
+	sourceFile(t, root, "go.mod", "module example.org/p\ngo 1.26\n")
+	if s, err := Open(root, "off", "", work); s != nil || !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "missing") {
+		t.Errorf("missing cache target: %v", err)
+	}
+}
+
+func TestSnapshotReportsTheInaccessibleInputBeforeHashingTheCopy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not use Unix read permissions")
+	}
+	root := t.TempDir()
+	path := sourceFile(t, root, "private", "input")
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(path); !errors.Is(err, os.ErrPermission) {
+		t.Skip("the process can read files without read permission")
+	}
+	_, err := capture(layout{base: root, inputs: []string{root}}, filepath.Join(t.TempDir(), "seed"))
+	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), path) {
+		t.Errorf("inaccessible input returned %v", err)
+	}
+}
+
+func TestRestorePreservesTheFirstErrorInAReadOnlyParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not use Unix directory permissions")
+	}
+	dir := t.TempDir()
+	file := sourceFile(t, dir, "file", "data")
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink("file", link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	missing := filepath.Join(dir, "absent")
+	if err := os.Mkdir(missing, 0o700); !errors.Is(err, os.ErrPermission) {
+		t.Skip("the process can create directories without write permission")
+	}
+	s := snapshot{".": {mode: os.ModeDir | 0o700}}
+	replacement := entry{mode: os.ModeSymlink, path: "other"}
+	for _, tc := range []struct {
+		path, op string
+		restore  func(string) error
+	}{{missing, "mkdir", s.restore}, {file, "remove", s.restore}, {link, "remove", replacement.restore}} {
+		var why *os.PathError
+		if err := tc.restore(tc.path); !errors.As(err, &why) || why.Op != tc.op || why.Path != tc.path || !errors.Is(err, os.ErrPermission) {
+			t.Errorf("expected %s failure for %s, got %v", tc.op, tc.path, err)
+		}
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != "data" {
+		t.Errorf("the original file changed to %q, %v", got, err)
+	}
+	if got, err := os.Readlink(link); err != nil || got != "file" {
+		t.Errorf("the original link changed to %q, %v", got, err)
+	}
+}

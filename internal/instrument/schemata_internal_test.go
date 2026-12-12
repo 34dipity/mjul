@@ -4,6 +4,7 @@ import (
 	"errors"
 	"go/ast"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"go/types"
 	"slices"
@@ -256,8 +257,13 @@ func TestRuntimeImporterRejectsInvalidDeclarationsBeforeCachingThem(t *testing.T
 	imp := &runtimeImporter{}
 	for _, source := range []string{"package invalid\nfunc (", "package invalid\nvar x unknown\n"} {
 		runtimeImports[path] = source
-		if got, err := imp.Import(path); err == nil || got != nil || imp.declared[path] != nil {
+		got, err := imp.Import(path)
+		if err == nil || got != nil || imp.declared[path] != nil {
 			t.Errorf("accepted invalid declaration %q: %v, %v", source, got, err)
+		}
+		var syntax scanner.ErrorList
+		if errors.As(err, &syntax) != strings.Contains(source, "func (") {
+			t.Errorf("unexpected diagnostic for %q: %v", source, err)
 		}
 	}
 }
@@ -361,7 +367,9 @@ func f() {
 	_, x := pair()
 	y, _ := 4, true
 	var z int
-	_, _, _ = x, y, z
+	var target any
+	target, _ = 1, false
+	_, _, _, _ = x, y, z, target
 }
 `
 	p := Package{ImportPath: "example.org/p", GoVersion: "go1.26", Files: []File{{Path: "p.go", Source: []byte(src)}}}
@@ -376,13 +384,13 @@ func f() {
 		case *ast.ValueSpec:
 			nodes = append(nodes, n)
 		case *ast.AssignStmt:
-			if n.Tok == token.DEFINE {
+			if n.Tok == token.DEFINE || len(n.Lhs) == 2 {
 				nodes = append(nodes, n)
 			}
 		}
 		return true
 	})
-	if len(nodes) != 4 {
+	if len(nodes) != 6 {
 		t.Fatalf("found %d declarations", len(nodes))
 	}
 	named := c.pkg.Scope().Lookup("named").Type()
@@ -393,6 +401,9 @@ func f() {
 	}
 	if _, _, ok := l.assignment(nodes[3]); ok {
 		t.Error("a declaration without an initializer became an assignment unit")
+	}
+	if _, got, ok := l.assignment(nodes[5]); !ok || len(got) != 2 || !types.Identical(got[0], types.Universe.Lookup("any").Type()) || got[1] != types.Typ[types.Bool] {
+		t.Errorf("assigning to an interface and a blank identifier returned %v, %t", got, ok)
 	}
 	short, ok := nodes[1].(*ast.AssignStmt)
 	if !ok {
@@ -438,5 +449,166 @@ func TestGuardTypeSpellingRejectsMethodsAndGenericSignatures(t *testing.T) {
 				t.Errorf("resolved %s to %q", f, got)
 			}
 		}
+	}
+}
+
+func TestEmbeddingReportsEveryUnclaimedCandidateInOrder(t *testing.T) {
+	e := brokenEmbedder(t, "package p\nfunc f(x int) int { return x+1 }\nfunc g(y int) int { return y+2 }\n", nil)
+	candidates := slices.Clone(e.candidates)
+	if len(candidates) < 2 {
+		t.Fatal("missing fixture candidates")
+	}
+	for i := range candidates {
+		candidates[i].start++
+	}
+	slices.Reverse(candidates)
+	_, err := Embed(e.pkg, candidates)
+	if err == nil || !strings.HasPrefix(err.Error(), "no site holds the candidates ") {
+		t.Fatalf("unmatched sites returned %v", err)
+	}
+	missing := strings.Split(strings.TrimPrefix(err.Error(), "no site holds the candidates "), ", ")
+	if len(missing) != len(candidates) || !slices.IsSorted(missing) || !strings.HasPrefix(missing[0], "p/p.go:2:") {
+		t.Errorf("missing or unordered sites: %v", missing)
+	}
+}
+
+func TestTypedOperatorsRetainTheirOperandTypesAcrossGuardPlacement(t *testing.T) {
+	const source = "package p\ntype count uint8\ntype value int16\nfunc f(n value, k count) bool { return -n < n<<k }\n"
+	e := brokenEmbedder(t, source, nil)
+	expected := map[string]string{"remove-minus": "value", "lt-to-le": "value", "shl-to-shr": "value"}
+	for _, s := range e.sites[0] {
+		for v := range s.slots {
+			name, want := expected[v]
+			if !want {
+				continue
+			}
+			if s.want == nil || !strings.HasSuffix(s.want.String(), "."+name) || s.countConvert != "" {
+				t.Errorf("%s expected %s and an unchanged count, got %v and %q", v, name, s.want, s.countConvert)
+			}
+			delete(expected, v)
+		}
+	}
+	if len(expected) != 0 {
+		t.Errorf("unseen operators: %v", expected)
+	}
+}
+
+func TestConversionContinuesAfterAnUnspellableSibling(t *testing.T) {
+	e := brokenEmbedder(t, "package p\nfunc f(x int) int { return x+1 }\n", nil)
+	at := e.original.files[0].Decls[0].Pos()
+	first := &site{start: 1, end: 2, at: at, convert: "already converted", want: types.Typ[types.Int], slots: map[string]int{"first": 0}}
+	second := &site{start: 3, end: 4, at: at, want: types.Typ[types.Int]}
+	e.convert([]*site{first, second}, func(s *site) *string { return &s.convert }, func(s *site) types.Type { return s.want })
+	if !first.dropped || !e.outcomes[0].skipped || e.outcomes[0].reason != UnspellableType || second.dropped || second.convert != "int" {
+		t.Errorf("conversion results: first %+v, second %+v, outcomes %+v", first, second, e.outcomes)
+	}
+}
+
+func TestRemovedUnitPreservesTheOriginalExpression(t *testing.T) {
+	source := "left + right"
+	files := token.NewFileSet()
+	node, err := parser.ParseExprFrom(files, "x.go", source, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := files.File(node.Pos())
+	for _, kind := range []unitKind{statementUnit, conditionUnit, assignmentUnit, expressionUnit} {
+		s := &site{unit: &unit{node: node, kind: kind, from: node.Pos(), to: node.End(), members: []*site{{dropped: true}}}}
+		r := &renderer{tf: tokens, src: []byte(source), sites: []*site{s}}
+		r.unit(s)
+		if got := r.b.String(); got != source {
+			t.Errorf("unit %d without guards rendered %q", kind, got)
+		}
+	}
+}
+
+func TestOnlyUntypedNonintegerShiftCountsRequireUint(t *testing.T) {
+	const src = `package p
+func f(x int) int { return x<<3 + x>>2.0 }
+func g(x int, uint int) int { return x<<2.0 + uint }
+func h(x float64) float64 { return x*2.0 }
+`
+	e := brokenEmbedder(t, src, nil)
+	seen := 0
+	for _, s := range e.sites[0] {
+		for variant, slot := range s.slots {
+			if variant != "shl-to-shr" && variant != "shr-to-shl" && variant != "mul-to-div" {
+				continue
+			}
+			seen++
+			key := e.candidates[slot].key.Fields()
+			if key.Start.Line == 3 {
+				if !s.dropped || e.outcomes[slot].reason != UnspellableType {
+					t.Errorf("shadowed uint left an active shift at %+v", key.Start)
+				}
+				continue
+			}
+			want := ""
+			if variant == "shr-to-shl" {
+				want = "uint"
+			}
+			if s.dropped || s.countConvert != want {
+				t.Errorf("%s count conversion = %q, dropped = %t", variant, s.countConvert, s.dropped)
+			}
+		}
+	}
+	if seen != 4 {
+		t.Fatalf("checked %d operators", seen)
+	}
+}
+
+func TestTheEnclosingUnitDistinguishesAssignmentsFromDeclarations(t *testing.T) {
+	const src = `package p
+var global int
+func change() int { global++; return 1 }
+func f() {
+	x := global + 1 + change()
+	x += global + 1 + change()
+	x = global + 1 + change()
+	_ = any(global + 1 + change()).(int)
+	_ = x
+}
+`
+	e := brokenEmbedder(t, src, nil)
+	var kinds []unitKind
+	for _, s := range e.sites[0] {
+		if s.unit != nil {
+			kinds = append(kinds, s.unit.kind)
+		}
+	}
+	if !slices.Equal(kinds, []unitKind{assignmentUnit, statementUnit, statementUnit, statementUnit}) {
+		t.Errorf("enclosing units = %v", kinds)
+	}
+}
+
+func TestPureBoundaryComparisonsStayLocalBesideACall(t *testing.T) {
+	e := brokenEmbedder(t, "package p\nfunc f(x, y int, call func() int) (bool, int) { return x < y, call() }\n", nil)
+	for _, s := range e.sites[0] {
+		if _, ok := s.slots["lt-to-le"]; ok {
+			if s.dropped || s.fallback || s.unit != nil {
+				t.Fatalf("a comparison of local integers required a whole statement switch: %+v", s)
+			}
+			return
+		}
+	}
+	t.Fatal("no boundary comparison in fixture")
+}
+
+func TestDroppedSitesDoNotHideLaterTypeMismatches(t *testing.T) {
+	e := brokenEmbedder(t, "package p\nfunc f(x, y int) int { return x+y }\n", nil)
+	var sum *site
+	for _, s := range e.sites[0] {
+		if _, ok := s.slots["add-to-sub"]; ok {
+			sum = s
+		} else {
+			e.drop(s, outcome{skipped: true, reason: UnspellableType})
+		}
+	}
+	if sum == nil || sum.order == 0 || !e.sites[0][0].dropped {
+		t.Fatal("expected a skipped return before an addition")
+	}
+	sum.calls = []span{{sum.start, sum.end}}
+	if !e.preserveTypes(e.original) || sum.convert != "int" || sum.dropped {
+		t.Errorf("missed a conversion after a dropped site: %+v", sum)
 	}
 }

@@ -126,9 +126,19 @@ func TestProfilesNestAndParse(t *testing.T) {
 	for _, s := range []string{"", "Default", "full", "none"} {
 		_, err := catalog.ParseProfile(s)
 		var unknown *catalog.UnknownProfileError
-		if !errors.As(err, &unknown) || unknown.Name != s {
+		if !errors.As(err, &unknown) || unknown.Name != s || !strings.Contains(err.Error(), "is not a profile") {
 			t.Errorf("ParseProfile(%q) error = %v", s, err)
 		}
+	}
+	for _, other := range []catalog.Profile{0, catalog.All + 1} {
+		for _, p := range profiles {
+			if p.Includes(other) || other.Includes(p) {
+				t.Errorf("an unknown profile participated in profile selection: %s, %s", p, other)
+			}
+		}
+	}
+	if got := catalog.Operator(-1).String(); got != "Operator(-1)" {
+		t.Errorf("unknown operator lost its numeric identity: %q", got)
 	}
 }
 
@@ -177,11 +187,15 @@ func TestSelectRefusesAnOperatorBothAddedAndRemoved(t *testing.T) {
 func TestSelectRefusesAValueOutsideTheCatalog(t *testing.T) {
 	_, err := catalog.Select(catalog.Profile(9), nil, nil)
 	var outside *catalog.OutsideError
-	if !errors.As(err, &outside) {
+	if !errors.As(err, &outside) || outside.Value != 9 || catalog.Profile(9).String() != "Profile(9)" {
 		t.Fatalf("Select with profile 9 error = %v", err)
 	}
 	_, err = catalog.Select(catalog.Default, []catalog.Operator{catalog.Operator(0)}, nil)
 	if !errors.As(err, &outside) {
 		t.Fatalf("Select adding operator 0 error = %v", err)
+	}
+	_, err = catalog.Select(catalog.Default, nil, []catalog.Operator{-9})
+	if !errors.As(err, &outside) || outside.Value != -9 || !strings.Contains(err.Error(), "-9 is outside the catalog") {
+		t.Fatalf("Select removing operator -9 error = %v", err)
 	}
 }

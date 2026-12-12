@@ -1,6 +1,9 @@
 name = "mjul"
-summary = "Mutation testing for Go that builds each test binary once and never writes to your project"
-install = "# No release and no command-line interface exist yet."
-usage = "# No release and no command-line interface exist yet."
+summary = "Mutation testing for Go that runs the tests that reached each change and preserves the source files"
+install = "go install ."
+usage = """
+mjul run
+mjul report --format html,markdown,sarif
+"""
 copyright = "Yasunobu"
 license = "MIT OR Apache-2.0"

@@ -1,26 +1,26 @@
 # Architecture
 
-This document describes the intended design of mjul, a mutation testing tool for Go modules.
-The pure core and instrumenter exist, and later sections identify the packages that provide each feature.
-The records under `docs/adr/` explain the main decisions, and later work rewrites this document in place.
+The command in `internal/cli` runs mutation tests for Go modules and workspaces.
+`internal/campaign` coordinates package loading, instrumentation, builds, test selection, execution, and reporting.
+The records under `docs/adr/` explain the main decisions.
 
 Seven throwaway experiments outside the repository tested the design on 2026-12-12, on macOS arm64 with Go 1.27.5.
 Each measured result names its experiment.
 A sentence that names a source reports a reading that no experiment has checked, and the remaining sentences state the design.
-The final section lists the assumptions that remain unverified and the work that checks each of them.
+The final section lists the release-candidate checks.
 
 ## Product contract
 
 The user runs `mjul run` in the root of a Go module or workspace.
-mjul builds one instrumented test binary per package and runs all tests with every guard inactive.
-Each mutant then runs in a fresh process with the tests that reached it.
-It never writes to the project.
+mjul builds one instrumented test binary per package and runs the baseline with no active mutant.
+It then starts fresh processes for the tests that reached each mutant.
+Tests execute in private copies of the input files.
 It writes only below its work directory in the user cache directory and inside the report directory `mjul-report`, which it creates with a `.gitignore` that holds `*`.
 The tests stay ordinary `go test` tests, and the project gains no dependency, import, or configuration file.
 
 The soundness contract has three parts.
 Neutrality means that the instrumented binary with no active mutant reports the same test results as the plain binary.
-Fidelity means that activating a mutant gives the same test result as applying its textual patch.
+Fidelity means that activating mutant `k` gives the same test result as building and testing its textual patch.
 Validity means that a candidate that doesn't type-check never reaches the build, and the report records it with its reason.
 
 A run completes when the baseline passes and every selected mutant has a terminal verdict.
@@ -50,7 +50,7 @@ A run with an `Inconclusive` verdict or an interruption ends with the incomplete
 ## Pipeline
 
 ```text
-lock → discover → stage → instrument → build → baseline → select → execute → report
+lock → stage → discover → instrument → build → baseline → select → execute → report
 ```
 
 ### Lock and work directory
@@ -67,8 +67,16 @@ It yields a candidate for each site of each selected operator, and the original 
 Every textual patch must build, so discovery skips a site with a stated reason when the patch or its guard would break the build.
 A guard would make a constant expression non-constant, so constant expressions stay unchanged.
 An integer division by a constant zero doesn't compile, and neither does the removal of the last use of a local variable or an import.
-A zero return must spell each zero value at the return's position, and a Boolean map key mustn't repeat another constant key.
+A zero return must spell each zero value at the return's position.
+Boolean and branch replacements use a constant comparison when a local declaration shadows the predeclared Boolean name.
+Discovery evaluates a changed constant map key in its original scope.
+Constant interface keys are duplicates when their values and dynamic types match.
 A `break` becomes `continue` only inside a loop, and a function with results keeps the `panic` that ends it.
+Discovery keeps a `continue` when replacing it with `break` would invalidate the terminating statement of a function with results.
+A `for` statement with no condition, no range clause, and no `break` referring to the loop is a [terminating statement](https://go.dev/ref/spec#Terminating_statements).
+A site inside the argument of a constant `len`, `cap`, or `unsafe` call never runs, so it counts as a constant expression.
+An operator that joins types, such as `|` in the union `int8 | int` of a constraint, yields no candidate.
+A replacement that would merge with a neighboring identifier, keyword, or operator starts or ends with a space, so the removal of `!` from `if!c` yields `if c`, and `-` for `+` in `0+-a` yields `0- -a`.
 Discovery also skips a patch that would change nothing, such as a return of zero values that the function already returns.
 The deletion of an assignment to the blank identifier without an effect is the other such patch.
 
@@ -78,7 +86,7 @@ Positions ignore `//line` directives, so a key always names the bytes of the fil
 
 ### Stage
 
-The build happens in a copy of the project at the stable path `<work>/tree`.
+Discovery reads a private copy at the stable path `<work>/tree`.
 Experiment 2 built a test binary from the original tree with an overlay and ran it from a private copy.
 A test that located its source through `runtime.Caller` then wrote a file into the original tree, so a build that reads the original tree can't keep the contract.
 
@@ -92,11 +100,12 @@ In experiment 3, `go test -c` for a package of 341 tests took 1.92 s the first t
 From a second copy with identical content at another path, it took 0.70 s, because the compiler hashes each package's directory into its action identifier.
 A stable path is thus worth the work directory's fixed name.
 
-Each worker runs its tests in its own copy, `<work>/run/<worker>`, which it clones from the staged tree.
-The worker records the size, mode, and modification time of every entry after cloning, and after each mutant it restores every entry that changed.
-On Apple File System volumes the copies use `clonefile`.
-Linux uses reflinks where the file system supports them.
-Other systems use plain copies.
+Each package builds and runs its binary in one worker's private copy at `<work>/workers/<worker>`.
+Before each invocation, the worker restores deleted entries and removes new entries.
+It compares each regular file's digest, permissions, and modification time with the snapshot.
+On Apple File System volumes, the worker uses `clonefile`.
+On Linux it uses reflinks when the file system supports them.
+It can also copy the bytes directly.
 
 ### Instrument
 
@@ -199,15 +208,25 @@ A type error inside a guard's form drops that guard's candidates as `CompileErro
 A type error outside every form means the instrumenter itself is wrong, so it refuses the package instead.
 Experiment 4 printed the compiler's messages for the failed forms, and the compiler's type checker is the source of `go/types`, so the two agree on such errors.
 
+`mise run soundness` instruments every mutant of the corpus in `fixtures/soundness` and builds it.
+It requires that the binary with no guard on prints what the plain binary prints, and that each guard prints what a build of its textual patch prints.
+The suite also checks the exact set of expected skips and fails on an unexpected skip.
+
 ### Build
 
 The build compiles `cmd/test2json` of the user's toolchain once into the work directory.
-It then runs one `go test -c -vet=off -overlay=<file> -o <work>/bin/` over every package with tests in the main modules, with the user's build tags.
-A compilation error that the type check missed maps to a guard by its position, drops that candidate, and rebuilds only the affected packages.
+It runs `go test -c -vet=off` for each package with tests, with the worker's overlay, the user's build tags, and a unique binary path in a temporary campaign directory.
+One command over every package fails when two packages share the last element of their import path, because both binaries would take the same name.
+After a compiler error, the build adapter checks the plain package, compiles candidates from the reported locations individually, and removes candidates whose individual builds reproduce the diagnostic.
+
+The adapter in `internal/adapter/gotool` loads the packages and builds one test binary at a time.
+It starts every Go command with `PWD` set to its working directory, as `golang.org/x/tools/go/packages` does.
+Without `PWD`, a working directory reached through a symbolic link made the Go command resolve the link, ignore every overlay entry, and build a binary without a guard.
+Before a build with an overlay, `go list -find` must report the package in the directory that the load reported and list every overlaid file, or the build fails.
 
 ### Baseline
 
-The baseline runs each test binary once as a whole with tracing on, and then each top-level test alone with its own trace directory.
+The baseline runs each test binary twice as a whole with tracing on, then runs each top-level test alone with its own trace directory.
 Every run must pass, and the per-test runs give each test's reached set and duration.
 A mutant that the whole run reached but no single test did gets the whole binary as its test set.
 In experiment 5, a package of 341 tests took 6.37 s as one run and 8.61 s as 341 serial single-test runs.
@@ -245,10 +264,11 @@ The check for unused rules runs over every candidate that discovery found, befor
 ### Execute
 
 A pool of workers runs the selected mutants.
-A worker runs each binary that reached the mutant with `-test.failfast` and uses `-test.run` to select the reaching tests.
-It starts with the tests that took the least time in the baseline.
+For each mutant, the worker runs the reaching tests in order of measured baseline duration with `-test.run` and `-test.failfast`.
 The run sets `MJUL_ACTIVE` and a fresh `MJUL_TRACE`, uses the worker's copy of the package directory as its working directory, and stops at the first failing binary.
-The time limit derives from the reaching tests' baseline durations, and a memory limit bounds each process.
+The time limit derives from the reaching tests' baseline durations.
+On Linux and macOS, the supervisor samples the resident memory of the process group every 40 milliseconds and stops the group when a sample exceeds the limit.
+On Windows, a Job Object enforces the memory limit for the group.
 A process that exceeds a limit ends with its whole process tree, through a process group on POSIX systems and a job object on Windows.
 Each verdict goes to a journal, so an interrupted run resumes from it when its inputs haven't changed.
 
@@ -301,9 +321,12 @@ Adapters under `internal/adapter` perform those effects, and `internal/campaign`
 The instrumenter under `internal/instrument` is a pure function from source bytes and type information to rewritten bytes and a manifest.
 A lint rule refuses an effectful import in the core.
 
-## Unverified assumptions
+## Release-candidate checks
 
-The staging tests must cover workspace modules outside the project directory, nested modules, and `vendor/`.
-The process tests must check child process termination and memory limits on Linux, macOS, and Windows.
-The validity suite must measure how many candidates type-check on the fixture corpus and a public Go module.
-The release checks must exercise Windows overlay paths and the fallback when `clonefile` fails.
+`mise run soundness` compares instrumented test binaries with the unmodified source and each individually patched source.
+The end-to-end tests cover workspace members, local replacements, source files located through `runtime.Caller`, and process termination on Linux, macOS, and Windows.
+`mise run proofs` checks the scheduling, shard, cache, and identity models in Lean.
+The Go property tests exercise the production operations, and the Go and Lean checks share byte-level test vectors in `proofs/`.
+`mise run mutation` measures the repository with every operator and requires an explanation for each surviving mutant.
+`mise run fuzz` explores generated Go functions for 45 seconds with two workers.
+`mise run snapshot` builds the unpublished candidate archives for all three systems.

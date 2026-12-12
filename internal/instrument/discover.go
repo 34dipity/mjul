@@ -1027,11 +1027,11 @@ func (w *walker) inFile(p token.Pos) bool {
 }
 
 func (w *walker) indexUses() {
-	assigned := map[*ast.Ident]bool{}
+	excluded := map[*ast.Ident]bool{}
 	markAssigned := func(exprs ...ast.Expr) {
 		for _, e := range exprs {
 			if id, ok := ast.Unparen(e).(*ast.Ident); ok {
-				assigned[id] = true
+				excluded[id] = true
 			}
 		}
 	}
@@ -1047,6 +1047,8 @@ func (w *walker) indexUses() {
 			if n.Tok == token.ASSIGN {
 				markAssigned(n.Key, n.Value)
 			}
+		case *ast.SelectorExpr:
+			excluded[n.Sel] = true
 		case *ast.ImportSpec:
 			if name, ok := w.info.Defs[n.Name].(*types.PkgName); ok && n.Name.Name == "." {
 				dots[name.Imported()] = name
@@ -1088,7 +1090,7 @@ func (w *walker) indexUses() {
 	w.reads = nil
 	w.readTotal = map[types.Object]int{}
 	for id, obj := range w.info.Uses {
-		if !w.inFile(id.Pos()) || assigned[id] {
+		if !w.inFile(id.Pos()) || excluded[id] {
 			continue
 		}
 		var owner types.Object

@@ -29,6 +29,14 @@ func TestCheckCommitMessageAcceptsConventionalMessages(t *testing.T) {
 	}
 }
 
+func TestCommitMessageRetainsContentBetweenCommentsAndEmptyLines(t *testing.T) {
+	original := "\r\n# instruction\r\n\r\nfix: restore files  \r\n\r\n# comment\r\nThe body.\t\r\n\r\n\r\n" + scissors + "\r\ndiff\n"
+	want := []string{"fix: restore files", "", "The body."}
+	if got := meaningfulLines(original); !slices.Equal(got, want) {
+		t.Errorf("read message lines %q, want %q", got, want)
+	}
+}
+
 func TestCheckCommitMessageRefusesEachDefectWithItsRule(t *testing.T) {
 	cases := []struct {
 		message string

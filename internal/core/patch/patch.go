@@ -53,10 +53,10 @@ func offset(source []byte, starts []int, p identity.Position) (int, error) {
 	if p.Line < len(starts) {
 		end = starts[p.Line] - 1
 	}
-	if start+p.Column-1 > end {
+	if p.Column-1 > end-start {
 		return 0, &PositionError{Position: p, Lines: len(starts)}
 	}
-	return start + p.Column - 1, nil
+	return start + (p.Column - 1), nil
 }
 
 func Apply(source []byte, k identity.Key) (Patched, error) {

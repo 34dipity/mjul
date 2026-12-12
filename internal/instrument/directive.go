@@ -66,7 +66,7 @@ func (w *walker) annotated(group *ast.CommentGroup) ast.Node {
 		if n.Pos() <= group.Pos() && group.End() <= n.End() {
 			container = n
 		}
-		if n.Pos() > group.End() && (next == nil || n.Pos() < next.Pos()) {
+		if n.Pos() >= group.End() && (next == nil || n.Pos() < next.Pos()) {
 			next = n
 		}
 		return true

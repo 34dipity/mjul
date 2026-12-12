@@ -1,17 +1,18 @@
 # Mjul
 
-Mutation testing for Go that builds each test binary once and never writes to your project.
+Mutation testing for Go that runs the tests that reached each change and preserves the source files.
 
 ## Installation
 
 ```sh
-# No release and no command-line interface exist yet.
+go install .
 ```
 
 ## Usage
 
 ```sh
-# No release and no command-line interface exist yet.
+mjul run
+mjul report --format html,markdown,sarif
 ```
 
 ## License

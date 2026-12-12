@@ -10,8 +10,8 @@ import (
 )
 
 type Position struct {
-	Line   int
-	Column int
+	Line   int `json:"line"`
+	Column int `json:"column"`
 }
 
 func (p Position) valid() bool {
@@ -23,14 +23,14 @@ func (p Position) before(q Position) bool {
 }
 
 type Fields struct {
-	Module      string
-	File        string
-	Start       Position
-	End         Position
-	Operator    string
-	Variant     string
-	Original    string
-	Replacement string
+	Module      string   `json:"module"`
+	File        string   `json:"file"`
+	Start       Position `json:"start"`
+	End         Position `json:"end"`
+	Operator    string   `json:"operator"`
+	Variant     string   `json:"variant"`
+	Original    string   `json:"original"`
+	Replacement string   `json:"replacement"`
 }
 
 func (f Fields) site() string {
@@ -160,18 +160,22 @@ func netstring(b []byte, field string) []byte {
 	return append(b, ',')
 }
 
+func EncodeFields(fields ...string) []byte {
+	var b []byte
+	for _, field := range fields {
+		b = netstring(b, field)
+	}
+	return b
+}
+
 func (k Key) Encode() []byte {
 	f := k.fields
-	var b []byte
-	for _, field := range []string{
+	return EncodeFields(
 		f.Module, f.File,
 		strconv.Itoa(f.Start.Line), strconv.Itoa(f.Start.Column),
 		strconv.Itoa(f.End.Line), strconv.Itoa(f.End.Column),
 		f.Operator, f.Variant, f.Original, f.Replacement,
-	} {
-		b = netstring(b, field)
-	}
-	return b
+	)
 }
 
 func (k Key) ID() ID {

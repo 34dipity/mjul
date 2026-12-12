@@ -1,0 +1,261 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/P4suta/mjul/internal/adapter/storage"
+	"github.com/P4suta/mjul/internal/core/outcome"
+	"github.com/P4suta/mjul/internal/core/report"
+)
+
+const nativeFile = "mjul-report/report.json"
+
+func absolute(dir, name string) string {
+	if filepath.IsAbs(name) {
+		return name
+	}
+	return filepath.Join(dir, filepath.FromSlash(name))
+}
+
+func readReport(dir, path string) (report.Report, error) {
+	var r report.Report
+	data, err := os.ReadFile(absolute(dir, path))
+	if err != nil {
+		return r, err
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&r); err != nil {
+		return r, err
+	}
+	if err := d.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return r, errors.New("unexpected data after native report")
+	}
+	return r, r.Validate()
+}
+
+func savedCommand(dir string, args []string, out io.Writer) (outcome.Outcome, error) {
+	command := args[0]
+	f := flag.NewFlagSet(command, flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	path, output := "", ""
+	var opts outputOptions
+	if command != "merge" {
+		f.StringVar(&path, "input", nativeFile, "native report")
+	}
+	if command == "merge" {
+		f.StringVar(&output, "output", nativeFile, "merged report")
+	}
+	if command == "report" {
+		opts.Formats = []string{"native", "stryker"}
+		listFlag(f, "format", &opts.Formats, "requested formats")
+		f.StringVar(&opts.Compare, "compare", "", "previous native report")
+	}
+	if err := f.Parse(args[1:]); err != nil {
+		return outcome.UsageError, err
+	}
+	if err := opts.validate(); err != nil {
+		return outcome.UsageError, err
+	}
+	if command == "merge" {
+		var reports []report.Report
+		for _, p := range f.Args() {
+			r, err := readReport(dir, p)
+			if err != nil {
+				return outcome.ToolFailure, err
+			}
+			reports = append(reports, r)
+		}
+		merged, err := report.Merge(reports)
+		if err != nil {
+			return outcome.UsageError, err
+		}
+		data, err := report.Render(merged, "native")
+		if err != nil {
+			return outcome.ToolFailure, err
+		}
+		file := absolute(dir, output)
+		if output == nativeFile {
+			if _, err := reportDirectory(dir); err != nil {
+				return outcome.ToolFailure, err
+			}
+		}
+		if err := storage.Write(file, data, 0o644); err != nil {
+			return outcome.ToolFailure, err
+		}
+		if _, err := fmt.Fprintf(out, "Merged %d mutants into %s\n", len(merged.Mutants), output); err != nil {
+			return outcome.ToolFailure, err
+		}
+		return outcome.Passed, nil
+	}
+	r, err := readReport(dir, path)
+	if err != nil {
+		return outcome.ToolFailure, err
+	}
+	if command == "report" {
+		if f.NArg() != 0 {
+			return outcome.UsageError, errors.New("report takes options only")
+		}
+		if err := writeReports(dir, opts, r, out); err != nil {
+			return outcome.ToolFailure, err
+		}
+		if err := printSummary(out, r); err != nil {
+			return outcome.ToolFailure, err
+		}
+		return outcome.Passed, nil
+	}
+	if f.NArg() != 1 {
+		return outcome.UsageError, fmt.Errorf("usage: mjul %s <mutant-id>", command)
+	}
+	for _, m := range r.Mutants {
+		if m.ID != f.Arg(0) {
+			continue
+		}
+		detail := m.Diff
+		if command == "explain" {
+			detail = m.Detail() + m.Reason + "\n"
+		}
+		if _, err := io.WriteString(out, detail); err != nil {
+			return outcome.ToolFailure, err
+		}
+		return outcome.Passed, nil
+	}
+	return outcome.UsageError, fmt.Errorf("report contains no mutant %q", f.Arg(0))
+}
+
+func reportDirectory(dir string) (string, error) {
+	path := filepath.Join(dir, "mjul-report")
+	if err := os.Mkdir(path, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("report path is not a directory: %s", path)
+	}
+	if err := storage.Write(filepath.Join(path, ".gitignore"), []byte("*\n"), 0o644); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+var formatFiles = map[string]string{"native": "report.json", "stryker": "stryker.json", "html": "index.html", "markdown": "summary.md", "sarif": "report.sarif"}
+
+func (o outputOptions) validate() error {
+	for _, format := range o.Formats {
+		if _, ok := formatFiles[format]; !ok && format != "github" {
+			return fmt.Errorf("unknown report format %q", format)
+		}
+	}
+	return nil
+}
+
+func writeReports(dir string, opts outputOptions, r report.Report, out io.Writer) error {
+	if opts.Compare != "" {
+		previous, err := readReport(dir, opts.Compare)
+		if err != nil {
+			return err
+		}
+		if err := compare(out, previous, r); err != nil {
+			return err
+		}
+	}
+	formats := slices.Clone(opts.Formats)
+	if !slices.Contains(formats, "native") {
+		formats = append(formats, "native")
+	}
+	files := map[string][]byte{}
+	var annotations []byte
+	for _, format := range formats {
+		data, err := report.Render(r, format)
+		if err != nil {
+			return err
+		}
+		if format == "github" {
+			annotations = data
+			continue
+		}
+		files[formatFiles[format]] = data
+	}
+	path, err := reportDirectory(dir)
+	if err != nil {
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if name == "report.json" {
+			continue
+		}
+		if err := storage.Write(filepath.Join(path, name), files[name], 0o644); err != nil {
+			return err
+		}
+	}
+	if err := storage.Write(filepath.Join(path, "report.json"), files["report.json"], 0o644); err != nil {
+		return err
+	}
+	if annotations != nil {
+		if _, err := out.Write(annotations); err != nil {
+			return err
+		}
+		if summary := os.Getenv("GITHUB_STEP_SUMMARY"); summary != "" {
+			md, err := r.JobSummary()
+			if err != nil {
+				return err
+			}
+			f, err := os.OpenFile(summary, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+			if err != nil {
+				return err
+			}
+			_, err = f.Write(md)
+			return errors.Join(err, f.Close())
+		}
+	}
+	return nil
+}
+
+func compare(out io.Writer, before, after report.Report) error {
+	old := map[string]string{}
+	for _, m := range before.Mutants {
+		old[m.ID] = m.Verdict
+	}
+	added, changed, same := 0, 0, 0
+	var rows strings.Builder
+	for _, m := range after.Mutants {
+		v, ok := old[m.ID]
+		switch {
+		case !ok:
+			added++
+			fmt.Fprintf(&rows, "Added %s %s\n", m.ID, m.Verdict)
+		case v != m.Verdict:
+			changed++
+			fmt.Fprintf(&rows, "Changed %s %s to %s\n", m.ID, v, m.Verdict)
+		default:
+			same++
+		}
+		delete(old, m.ID)
+	}
+	for _, id := range slices.Sorted(maps.Keys(old)) {
+		fmt.Fprintf(&rows, "Removed %s %s\n", id, old[id])
+	}
+	a, err := before.Tally()
+	if err != nil {
+		return err
+	}
+	b, err := after.Tally()
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "Mutation score %s to %s, %d added, %d changed, %d removed, %d unchanged\n%s", a.MutationScore(), b.MutationScore(), added, changed, len(old), same, rows.String())
+	return err
+}

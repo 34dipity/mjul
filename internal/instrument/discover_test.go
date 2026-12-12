@@ -32,6 +32,8 @@ func Repeat(s string, n int) string { return s }
 
 type Count uint64
 
+type Stats struct{ Total int }
+
 type count uint64
 
 func Tally() count { return 0 }
@@ -1241,6 +1243,8 @@ var assigned = [5]bool{1: false, 2: true}
 var keyedMap = map[bool]bool{true: false}
 var computed = map[int]bool{len([1]bool{true}): true, 2: false}
 func f(arg bool) map[bool]int { return map[bool]int{arg && true: 1, false: 2} }
+var indexed = []int{len([1]bool{true}): 1}
+var numbered = [3]int{len([1]bool{false}): 2}
 `
 	p := pkg(t, "go1.26", instrument.File{Path: "p/p.go", Source: []byte(src)})
 	d, err := instrument.Discover(p, everyOperator(t))
@@ -1258,7 +1262,7 @@ func f(arg bool) map[bool]int { return map[bool]int{arg && true: 1, false: 2} }
 			skipped = append(skipped, s.Start.Line)
 		}
 	}
-	if !slices.Equal(flips, []int{2, 2, 3, 3, 4, 4, 5, 5, 6, 6}) || !slices.Equal(skipped, []int{5}) {
+	if !slices.Equal(flips, []int{2, 2, 3, 3, 4, 4, 5, 5, 6, 6}) || !slices.Equal(skipped, []int{5, 7, 8}) {
 		t.Errorf("flips %v, constant skips %v", flips, skipped)
 	}
 	checkCandidates(t, p.Importer, []byte(src), d)
@@ -1291,4 +1295,91 @@ func TestDiscoveryLeavesFallthroughAndGotoAlone(t *testing.T) {
 	if got := only(render(d), "loop-control"); len(got) != 0 {
 		t.Errorf("unexpected loop transfer: %v", got)
 	}
+}
+
+func TestSkipOrderFollowsSourcePositionsAcrossInitializersAndConditions(t *testing.T) {
+	const source = "package p\nfunc f() { x := 1; if _ = 1+2; x>0 {} }\n"
+	d, err := instrument.Discover(pkg(t, "go1.26", instrument.File{Path: "p/p.go", Source: []byte(source)}), everyOperator(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Skips) != 4 || d.Skips[0].Reason != instrument.NoEffect || d.Skips[1].Reason != instrument.ConstantExpression ||
+		d.Skips[2].Reason != instrument.RemovesLastUse || d.Skips[3].Reason != instrument.RemovesLastUse ||
+		d.Skips[1].Start.Column >= d.Skips[2].Start.Column || d.Skips[2].Variant != "if-true" || d.Skips[3].Variant != "if-false" {
+		t.Errorf("initializer must precede the condition in the diagnostic list: %+v", d.Skips)
+	}
+}
+
+func TestOnlyUnevaluatedBuiltinOperandsSkipRuntimeChanges(t *testing.T) {
+	const source = "package p\nfunc f(x int) {\n_ = len([1]int{x + 1})\n_ = len([]int{x + 1})\n}\n"
+	d, err := instrument.Discover(pkg(t, "go1.26", instrument.File{Path: "p/p.go", Source: []byte(source)}), everyOperator(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := only(render(d), "arithmetic"); !slices.Equal(got, []string{"4 arithmetic/add-to-sub + -> -", "3 arithmetic skip: constant expression"}) {
+		t.Errorf("arithmetic sites inside len: %v", got)
+	}
+}
+
+func TestResultTypesMustStillResolveAtTheReturn(t *testing.T) {
+	const src = `package p
+import "strings"
+type item int
+func f(x struct { A item; B strings.Count }) struct { A item; B strings.Count } {
+	item := 3
+	_ = item
+	return x
+}
+func g[T any](x T) T {
+	new := 1
+	_ = new
+	return x
+}
+func h[T any](x T) T {
+	if true {
+		T := 1
+		_ = T
+		return x
+	}
+	return x
+}
+`
+	p := pkg(t, "go1.26", instrument.File{Path: "p/p.go", Source: []byte(src)})
+	d, err := instrument.Discover(p, everyOperator(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hidden []int
+	for _, s := range d.Skips {
+		if s.Operator == catalog.ReturnZero && s.Reason == instrument.UnspellableZero {
+			hidden = append(hidden, s.Start.Line)
+		}
+	}
+	if !slices.Equal(hidden, []int{7, 12, 18}) {
+		t.Errorf("unspellable return types at %v", hidden)
+	}
+	checkCandidates(t, p.Importer, []byte(src), d)
+}
+
+func TestQualifiedNamesAndFieldsDoNotKeepADotImportInUse(t *testing.T) {
+	const src = `package p
+import . "strings"
+import s "strings"
+func use(b *s.Builder) {
+	println(Count(1))
+	b.WriteString("value")
+	_ = s.Stats{Total: 1}
+}
+`
+	p := pkg(t, "go1.26", instrument.File{Path: "p/p.go", Source: []byte(src)})
+	d, err := instrument.Discover(p, everyOperator(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(d.Skips, func(s instrument.Skip) bool {
+		return s.Operator == catalog.CallDeletion && s.Start.Line == 5 && s.Reason == instrument.RemovesLastUse
+	}) {
+		t.Errorf("missing last use of the dot import: %v", render(d))
+	}
+	checkCandidates(t, p.Importer, []byte(src), d)
 }

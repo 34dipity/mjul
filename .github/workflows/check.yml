@@ -31,6 +31,8 @@ jobs:
           key: go-${{ runner.os }}-${{ hashFiles('go.sum', 'mise.lock') }}
           restore-keys: go-${{ runner.os }}-
       - run: mise run check
+      - run: mise run e2e
+      - run: mise run soundness
 
   check:
     name: check

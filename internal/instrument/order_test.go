@@ -120,6 +120,7 @@ func TestExpressionEffectsAccountForGoTypesAndBuiltins(t *testing.T) {
 		{"f / float64(d)", false, false}, {"n << d", true, false}, {"n >> u", false, false}, {"n << 3", false, false},
 		{"x == y", true, false}, {"x != y", true, false}, {"v == w", true, false}, {"ar == br", true, false}, {"n == d", false, false},
 		{"n == x", true, false}, {"y != n", true, false}, {"n < d", false, false},
+		{"a1 + a2", false, false}, {"a1 < a2", false, false},
 		{"func([]int) int { return 1 }(s)", false, true},
 		{"a[n]", true, false}, {"a[1]", false, false}, {"s[n]", true, false}, {"s[:n]", true, false},
 		{"m[x]", true, false}, {"simple[n]", false, false}, {"x.(int)", true, false}, {"p.value", true, false}, {"plain.value", false, false},
@@ -133,7 +134,7 @@ func TestExpressionEffectsAccountForGoTypesAndBuiltins(t *testing.T) {
 		body.WriteString("_ = " + tc.expression + "\n")
 	}
 	source := "package sample\ntype rec struct { value int }; type box struct { value any }\n" +
-		"func effects(n, d int, u uint, f float64, z complex128, a [2]int, s []int, m map[any]int, simple map[int]int, x, y any, v, w box, ar, br [1]any, p *rec, plain rec, ch chan int, call func() int) {\n" + body.String() + "}\n"
+		"func effects[T ~int](a1, a2 T, n, d int, u uint, f float64, z complex128, a [2]int, s []int, m map[any]int, simple map[int]int, x, y any, v, w box, ar, br [1]any, p *rec, plain rec, ch chan int, call func() int) {\n" + body.String() + "}\n"
 	p := Package{Module: "example.org/effects", ImportPath: "example.org/effects", GoVersion: "go1.26", Files: []File{{Path: "effects.go", Source: []byte(source)}}}
 	checked, err := check(p, p.Files)
 	if err != nil || len(checked.errors) != 0 {
@@ -314,5 +315,130 @@ func TestTypeArgumentsAreNotIndexReadsOrRuntimeOperations(t *testing.T) {
 	unknown := ast.NewIdent("missing")
 	if a.underlying(unknown) != nil || a.value(unknown) {
 		t.Error("unresolved expression has a type or value")
+	}
+}
+
+func TestOperatorChangesReplaceOnlyTheTokensNeededForGrouping(t *testing.T) {
+	for _, tc := range []struct{ text, op, original, want string }{
+		{"a + b", "-", "+", "-"},
+		{"a && b", "||", "&&", "||"},
+		{"a | b | c", "&", "a | b |", "(a | b) &"},
+		{"a || b && c", "&&", "|| b && c", "&& (b && c)"},
+	} {
+		expr, err := parser.ParseExpr(tc.text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, ok := expr.(*ast.BinaryExpr)
+		if !ok {
+			t.Fatalf("binary expression required: %T", expr)
+		}
+		read := func(start, end token.Pos) string { return tc.text[start-1 : end-1] }
+		start, end, patch := operatorPatch(b, nil, tc.op, read)
+		if got := read(start, end); got != tc.original || patch != tc.want {
+			t.Errorf("changing %q to %s replaces %q with %q, want %q with %q", tc.text, tc.op, got, patch, tc.original, tc.want)
+		}
+	}
+}
+
+func TestReadIndexRespectsFileAndReplacementBoundaries(t *testing.T) {
+	source := "package p\nfunc f() { n := 1; println(n) }\n"
+	p := Package{Module: "example.org/p", ImportPath: "example.org/p", GoVersion: "go1.26", Files: []File{{Path: "p.go", Source: []byte(source)}}}
+	c, err := check(p, p.Files)
+	if err != nil || len(c.errors) != 0 {
+		t.Fatalf("type checking read positions: %v, %v", err, c)
+	}
+	f := c.files[0]
+	w := walker{fset: c.fset, typed: c.pkg, ast: f, info: c.info, file: p.Files[0]}
+	for _, pos := range []token.Pos{f.FileStart - 1, f.FileStart, f.FileEnd, f.FileEnd + 1} {
+		want := pos == f.FileStart || pos == f.FileEnd
+		if w.inFile(pos) != want {
+			t.Errorf("file [%d, %d] contains %d = %t", f.FileStart, f.FileEnd, pos, !want)
+		}
+	}
+	w.indexUses()
+	w.indexUses()
+	if len(w.reads) != 1 {
+		t.Fatalf("expected one indexed read, got %+v", w.reads)
+	}
+	r := w.reads[0]
+	if w.removesLastUse(r.obj.Pos()+1, r.pos) || !w.removesLastUse(r.pos, r.pos+1) || w.removesLastUse(r.obj.Pos(), r.pos+1) {
+		t.Errorf("replacement at the boundaries of declaration %d and read %d", r.obj.Pos(), r.pos)
+	}
+}
+
+func TestTypeChecksRequireActualOrderedAndNumericTypes(t *testing.T) {
+	if ordered(nil) || ordered(types.Typ[types.Bool]) || ordered(types.Typ[types.Complex64]) || !ordered(types.Typ[types.String]) {
+		t.Error("ordered types must allow ordering comparisons")
+	}
+	integerOnly := types.NewInterfaceType(nil, []types.Type{types.Typ[types.Int]}).Complete()
+	if !interfaceTerms(integerOnly, func(b *types.Basic) bool { return b.Info()&types.IsInteger != 0 }) {
+		t.Error("an exact int constraint lost its only term")
+	}
+	intersection := types.NewInterfaceType(nil, []types.Type{integerOnly, types.Typ[types.String]}).Complete()
+	if interfaceTerms(intersection, func(b *types.Basic) bool { return b.Info()&types.IsInteger != 0 }) {
+		t.Error("the first embedded interface masked a noninteger term")
+	}
+}
+
+func TestConstraintsWithoutNumericTermsDoNotProveAnArithmeticProperty(t *testing.T) {
+	empty := types.NewInterfaceType(nil, nil).Complete()
+	if interfaceTerms(empty, func(*types.Basic) bool { return true }) {
+		t.Fatal("assumed an unrestricted constraint contains only numeric terms")
+	}
+}
+
+func TestIndexedKeysRequireConstantsOnlyForSlicesAndArrays(t *testing.T) {
+	key, value := ast.NewIdent("key"), ast.NewIdent("value")
+	entry := &ast.KeyValueExpr{Key: key, Value: value}
+	lit := &ast.CompositeLit{Elts: []ast.Expr{entry}}
+	for _, tc := range []struct {
+		typ      types.Type
+		constant bool
+	}{
+		{types.NewArray(types.Typ[types.Int], 1), true},
+		{types.NewSlice(types.Typ[types.Int]), true},
+		{types.NewMap(types.Typ[types.Int], types.Typ[types.Int]), false},
+	} {
+		w := walker{info: &types.Info{Types: map[ast.Expr]types.TypeAndValue{lit: {Type: tc.typ}}}}
+		w.stack = []ast.Node{lit, entry, key}
+		if got := w.inConstantContext(); got != tc.constant {
+			t.Errorf("constant index for %s = %t", tc.typ, got)
+		}
+		w.stack[2] = value
+		if w.inConstantContext() {
+			t.Errorf("required a constant element in %s", tc.typ)
+		}
+	}
+}
+
+func TestALaterSelectorDoesNotHideAShadowedIdentifier(t *testing.T) {
+	const src = `package p
+const offset = 1
+var config struct{ Size int }
+var size = offset + config.Size
+func f(offset int) { println(offset) }
+`
+	p := Package{Module: "example.org/p", ImportPath: "example.org/p", GoVersion: "go1.26", Files: []File{{Path: "p.go", Source: []byte(src)}}}
+	c, err := check(p, p.Files)
+	if err != nil || len(c.errors) != 0 {
+		t.Fatalf("checking names: %v, %v", err, c)
+	}
+	var expr *ast.BinaryExpr
+	var at token.Pos
+	for node := range ast.Preorder(c.files[0]) {
+		switch n := node.(type) {
+		case *ast.BinaryExpr:
+			expr = n
+		case *ast.CallExpr:
+			at = n.Pos()
+		}
+	}
+	if expr == nil || !at.IsValid() {
+		t.Fatal("expected an addition and a call in the fixture")
+	}
+	w := walker{typed: c.pkg, info: c.info}
+	if !w.spellable(expr, expr.Pos()) || w.spellable(expr, at) {
+		t.Error("the expression should refer to the package constant only outside f")
 	}
 }

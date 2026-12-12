@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"pgregory.net/rapid"
@@ -99,7 +100,7 @@ func TestParseDirectiveReadsTargetsAndReason(t *testing.T) {
 			t.Errorf("reason of %q = %q", c.comment, d.Reason())
 		}
 	}
-	for _, comment := range []string{"// an ordinary comment", "//go:generate stringer", "/* a block */", "//mjulish", "// mention mjul:ignore later"} {
+	for _, comment := range []string{"mjul:ignore * outside a comment", "// an ordinary comment", "//go:generate stringer", "/* a block */", "//mjulish", "// mention mjul:ignore later"} {
 		if _, ok, err := suppress.ParseDirective(comment); ok || err != nil {
 			t.Errorf("ParseDirective(%q) = %t, %v, want no directive", comment, ok, err)
 		}
@@ -157,6 +158,29 @@ func TestEveryProblemHasADistinctDescription(t *testing.T) {
 	}
 }
 
+func TestDirectiveDiagnosticsNameTheCommentAndPreserveAnUnderlyingCause(t *testing.T) {
+	for _, tc := range []struct {
+		comment, message string
+		hasCause         bool
+	}{
+		{"//mjul:ignore arithmetic", `the comment "//mjul:ignore arithmetic" gives no reason`, false},
+		{"//mjul:ignore arithmetic/bad reason", `the comment "//mjul:ignore arithmetic/bad reason" names an unknown operator or variant: "bad" is not a variant`, true},
+	} {
+		_, _, err := suppress.ParseDirective(tc.comment)
+		var directive *suppress.DirectiveError
+		if !errors.As(err, &directive) {
+			t.Fatalf("ParseDirective(%q) returned %v", tc.comment, err)
+		}
+		matches := directive.Error() == tc.message
+		if tc.hasCause {
+			matches = strings.HasPrefix(directive.Error(), tc.message)
+		}
+		if !matches || (errors.Unwrap(directive) != nil) != tc.hasCause {
+			t.Errorf("diagnostic for %q = %q with cause %v", tc.comment, directive, errors.Unwrap(directive))
+		}
+	}
+}
+
 func TestFromSettingRefusesAnIncompleteSetting(t *testing.T) {
 	const id = "0123456789abcdef"
 	cases := []struct {
@@ -202,7 +226,7 @@ func TestFromDirectiveRefusesAnEmptySpan(t *testing.T) {
 	for _, span := range [][2]int{{0, 1}, {3, 2}, {-1, 4}} {
 		_, err := suppress.FromDirective(d, "a.go", span[0], span[1])
 		var refused *suppress.SpanError
-		if !errors.As(err, &refused) || refused.First != span[0] || refused.Last != span[1] {
+		if !errors.As(err, &refused) || refused.First != span[0] || refused.Last != span[1] || !strings.Contains(err.Error(), "a.go") {
 			t.Errorf("FromDirective(%v) error = %v", span, err)
 		}
 	}

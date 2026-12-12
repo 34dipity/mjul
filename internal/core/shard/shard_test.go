@@ -4,7 +4,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"maps"
+	"math"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"pgregory.net/rapid"
@@ -12,6 +15,19 @@ import (
 	"github.com/P4suta/mjul/internal/core/identity"
 	"github.com/P4suta/mjul/internal/core/shard"
 )
+
+func TestMergeDiagnosticsExplainEachProblem(t *testing.T) {
+	for problem, text := range map[shard.Problem]string{
+		shard.NoParts: "no shard", shard.CountMismatch: "counts differ", shard.RepeatedShard: "twice",
+		shard.MissingShard: "shard is missing", shard.SelectionMismatch: "different mutants",
+		shard.ForeignResult: "outside it", shard.MissingResult: "no result", -1: "Problem(-1)",
+	} {
+		err := &shard.MergeError{Problem: problem}
+		if !strings.Contains(problem.String(), text) || !strings.Contains(err.Error(), problem.String()) {
+			t.Errorf("merge problem %d lost its explanation: %q", problem, err)
+		}
+	}
+}
 
 type fataler interface {
 	Helper()
@@ -48,20 +64,24 @@ func TestParseAcceptsAnIndexAndACountFromOne(t *testing.T) {
 func TestParseRefusesEveryOtherString(t *testing.T) {
 	for _, input := range []string{
 		"", "0/1", "2/1", "1/0", "01/2", "1/02", "1 /2", "-1/2", "1/2/3", "a/b", "1/", "/2", "1", "+1/2",
-		"99999999999999999999/99999999999999999999",
+		"99999999999999999999/99999999999999999999", "1/99999999999999999999",
+		"99999999999999999999/" + strconv.Itoa(math.MaxInt),
 	} {
 		_, err := shard.Parse(input)
 		var invalid *shard.ParseError
-		if !errors.As(err, &invalid) || invalid.Input != input {
+		if !errors.As(err, &invalid) || invalid.Input != input || !strings.Contains(err.Error(), "1 <= i <= n") {
 			t.Errorf("Parse(%q) error = %v, want a ParseError naming it", input, err)
 		}
 	}
 }
 
 func TestNewRefusesAnIndexOutsideItsCount(t *testing.T) {
+	if (shard.Shard{}).Holds(id(0)) {
+		t.Error("an uninitialized shard holds a mutant")
+	}
 	for _, c := range [][2]int{{0, 1}, {2, 1}, {1, 0}, {-1, 3}, {4, 3}} {
-		if _, err := shard.New(c[0], c[1]); err == nil {
-			t.Errorf("New(%d, %d) succeeded", c[0], c[1])
+		if _, err := shard.New(c[0], c[1]); err == nil || !strings.Contains(err.Error(), "between 1 and its count") {
+			t.Errorf("New(%d, %d) error = %v", c[0], c[1], err)
 		}
 	}
 }
@@ -173,6 +193,9 @@ func TestMergeRefusesPartsThatDontFormOneRun(t *testing.T) {
 		{"a missing shard", func(p []shard.Part[string]) []shard.Part[string] {
 			return []shard.Part[string]{p[0], p[2]}
 		}, shard.MissingShard, 2},
+		{"a missing final shard", func(p []shard.Part[string]) []shard.Part[string] {
+			return p[:2]
+		}, shard.MissingShard, 3},
 		{"another selection", func(p []shard.Part[string]) []shard.Part[string] {
 			p[2].Selection = p[2].Selection[1:]
 			return p
@@ -208,5 +231,25 @@ func TestMergeRefusesPartsThatDontFormOneRun(t *testing.T) {
 				t.Fatal("the refusal has no message")
 			}
 		})
+	}
+}
+
+func TestMergeReportsTheSmallestOffendingIdentifier(t *testing.T) {
+	ids := []identity.ID{id(9), id(7), id(1), id(2), id(3), id(8)}
+	for _, problem := range []shard.Problem{shard.ForeignResult, shard.MissingResult} {
+		for first := range ids {
+			ordered := slices.Concat(ids[first:], ids[:first])
+			all := parts(t, ordered, 1)
+			if problem == shard.ForeignResult {
+				all[0].Selection = nil
+			} else {
+				all[0].Results = nil
+			}
+			_, err := shard.Merge(all)
+			var refused *shard.MergeError
+			if !errors.As(err, &refused) || refused.Problem != problem || refused.ID != id(1) {
+				t.Fatalf("Merge returned %v, want %s at %s", err, problem, id(1))
+			}
+		}
 	}
 }

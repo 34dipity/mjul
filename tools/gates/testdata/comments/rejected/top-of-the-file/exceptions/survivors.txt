@@ -1,0 +1,2 @@
+# Retain the result.
+0011223344556677 Both expressions return zero.

@@ -1,0 +1,314 @@
+package cli
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/P4suta/mjul/internal/core/identity"
+	"github.com/P4suta/mjul/internal/core/report"
+	"github.com/P4suta/mjul/internal/core/verdict"
+)
+
+func TestSavedCommandsSelectTheRequestedMutantAndPropagateWriteFailures(t *testing.T) {
+	dir := t.TempDir()
+	const src = "package p\nvar a, b = 1, 2\n"
+	r := report.Report{SchemaVersion: 1, Shard: "1/1", Threshold: "0.00%", Files: map[string]string{"p.go": src}, Skips: []report.Skip{}}
+	for _, value := range []string{"1", "2"} {
+		column := strings.Index(strings.Split(src, "\n")[1], value) + 1
+		key, err := identity.NewKey(identity.Fields{Module: "example.org/p", File: "p.go", Start: identity.Position{Line: 2, Column: column},
+			End: identity.Position{Line: 2, Column: column + 1}, Operator: "arithmetic", Variant: "replace", Original: value, Replacement: "9"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := report.NewMutant(key, "p.go", []byte(src), []string{"./..."})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Verdict, m.Reason = "Survived", "the reaching test passed"
+		m.Tests = []string{"TestNumber"}
+		m.Runs = []report.Run{{Test: m.Tests[0], LimitNanos: 100, DurationNanos: 10, Observation: verdict.Observation{Witness: true}}}
+		r.Mutants, r.Selection = append(r.Mutants, m), append(r.Selection, m.ID)
+	}
+	if err := r.Conclude(); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReports(dir, outputOptions{Formats: []string{"html"}}, r, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	reader, writer := io.Pipe()
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := writer.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	m := r.Mutants[1]
+	for _, args := range [][]string{{"show", "--format=html", m.ID}, {"explain", "--compare", "prior.json", m.ID}} {
+		var diag bytes.Buffer
+		if got := Execute(t.Context(), dir, args, io.Discard, &diag); got != 2 || !strings.Contains(diag.String(), "flag provided but not defined") {
+			t.Errorf("unexpected report option %v = %d, %q", args, got, diag.String())
+		}
+	}
+	if err := writeReports(t.TempDir(), outputOptions{Formats: []string{"unsupported"}}, r, io.Discard); err == nil || !strings.Contains(err.Error(), "unknown report format") {
+		t.Errorf("invalid projection returned %v", err)
+	}
+	for _, args := range [][]string{{"show", m.ID, "extra"}, {"explain", m.ID, "extra"}} {
+		if got := Execute(t.Context(), dir, args, io.Discard, io.Discard); got != 2 {
+			t.Errorf("%v exited %d despite an extra argument", args, got)
+		}
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"show", m.ID}, m.Diff},
+		{[]string{"explain", m.ID}, m.Detail() + m.Reason + "\n"},
+	} {
+		var out, diag bytes.Buffer
+		if code := Execute(t.Context(), dir, tc.args, &out, &diag); code != 0 || out.String() != tc.want {
+			t.Errorf("%v = %d, stdout %q, stderr %q", tc.args, code, out.String(), diag.String())
+		}
+	}
+	input := filepath.Join(dir, nativeFile)
+	for _, args := range [][]string{{"show", m.ID}, {"explain", m.ID}, {"report", "--format=html"}, {"report", "--format=github"},
+		{"report", "--compare", input}, {"merge", "--output", filepath.Join(dir, "combined.json"), input}} {
+		var diag bytes.Buffer
+		if code := Execute(t.Context(), dir, args, writer, &diag); code != 5 || diag.Len() == 0 {
+			t.Errorf("%v with a failed output writer returned %d, %q", args, code, diag.String())
+		}
+	}
+	if err := compare(writer, r, r); !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("comparison with a failed writer returned %v", err)
+	}
+	var summary bytes.Buffer
+	var first rejectFirstWrite
+	if err := printSummary(&first, r); !errors.Is(err, io.ErrClosedPipe) || first.calls != 1 {
+		t.Errorf("summary continued after a failed patch: %d writes, %v", first.calls, err)
+	}
+	mixed := report.Report{Mutants: []report.Mutant{m, {Verdict: "Killed", ID: "omitted"}}}
+	if err := printSummary(&summary, mixed); err != nil || summary.String() != m.Detail()+"Mutation score 50.00%, covered score 50.00% (2 mutants)\n" {
+		t.Errorf("summary = %q, %v", summary.String(), err)
+	}
+	for _, value := range []report.Report{mixed, {}} {
+		if err := printSummary(writer, value); !errors.Is(err, io.ErrClosedPipe) {
+			t.Errorf("summary lost the output failure: %v", err)
+		}
+	}
+	if err := writeReports(dir, outputOptions{Compare: input}, r, writer); !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("comparison lost the output failure: %v", err)
+	}
+	t.Setenv("GITHUB_STEP_SUMMARY", "")
+	if err := writeReports(dir, outputOptions{Formats: []string{"github"}}, r, writer); !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("annotation lost the output failure: %v", err)
+	}
+	if err := writeReports(dir, outputOptions{Formats: []string{"github"}}, r, io.Discard); err != nil {
+		t.Errorf("annotations without a summary: %v", err)
+	}
+	if runtime.GOOS == "linux" {
+		t.Setenv("GITHUB_STEP_SUMMARY", "/dev/full")
+		var failure *os.PathError
+		if err := writeReports(dir, outputOptions{Formats: []string{"github"}}, r, io.Discard); !errors.As(err, &failure) || failure.Op != "write" {
+			t.Errorf("full summary device returned %v", err)
+		}
+	}
+	invalid := report.Report{Mutants: []report.Mutant{{Verdict: "unknown"}}}
+	summary.Reset()
+	if err := printSummary(&summary, invalid); err == nil || summary.Len() != 0 {
+		t.Errorf("invalid summary returned %q, %v", summary.String(), err)
+	}
+	for _, pair := range [][2]report.Report{{invalid, r}, {r, invalid}} {
+		var out bytes.Buffer
+		if err := compare(&out, pair[0], pair[1]); err == nil || out.Len() != 0 {
+			t.Errorf("comparison of an invalid report printed %q, error %v", out.String(), err)
+		}
+	}
+}
+
+func TestAProjectionWriteFailurePreservesThePreviousNativeReport(t *testing.T) {
+	dir := t.TempDir()
+	path, err := reportDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := []byte("previous")
+	native := filepath.Join(dir, nativeFile)
+	if err := os.WriteFile(native, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(path, "stryker.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := report.Report{SchemaVersion: 1, Shard: "1/1", Threshold: "0.00%", Outcome: "passed", Files: map[string]string{}, Selection: []string{}, Mutants: []report.Mutant{}, Skips: []report.Skip{}}
+	if err := writeReports(dir, outputOptions{Formats: []string{"stryker"}}, r, io.Discard); err == nil {
+		t.Error("writing a projection over a directory succeeded")
+	}
+	if data, err := os.ReadFile(native); err != nil || !bytes.Equal(data, original) {
+		t.Errorf("failed projection replaced the native report: %q, %v", data, err)
+	}
+}
+
+func TestComparisonReportsAddedRemovedChangedAndUnchangedMutants(t *testing.T) {
+	before := report.Report{Mutants: []report.Mutant{
+		{ID: "same", Verdict: "Killed"}, {ID: "changed", Verdict: "Survived"}, {ID: "lost", Verdict: "NoCoverage"},
+	}}
+	after := report.Report{Mutants: []report.Mutant{
+		{ID: "changed", Verdict: "Killed"}, {ID: "added", Verdict: "Survived"}, {ID: "same", Verdict: "Killed"},
+	}}
+	var out bytes.Buffer
+	if err := compare(&out, before, after); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"Mutation score 33.33% to 66.66%, 1 added, 1 changed, 1 removed, 1 unchanged\n",
+		"Changed changed Survived to Killed\n", "Added added Survived\n", "Removed lost NoCoverage\n"} {
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("missing comparison %q in %q", line, out.String())
+		}
+	}
+}
+
+func TestSavedCommandsRequireOneCompleteNativeReport(t *testing.T) {
+	const data = `{"schemaVersion":1,"files":{},"mutants":[],"selection":[],"shard":"1/1","threshold":"0.00%","outcome":"passed","skips":[]}`
+	dir := t.TempDir()
+	write := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "saved.json"), []byte(value), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bad := range []string{data + "{}", data + "x", strings.Replace(data, "files", "typo", 1), strings.TrimSuffix(data, "}"), strings.Replace(data, "{", "{\"unknown\":1,", 1)} {
+		write(bad)
+		if _, err := readReport(dir, "saved.json"); err == nil {
+			t.Errorf("accepted invalid saved report %q", bad)
+		}
+	}
+	write(data)
+	for _, tc := range []struct {
+		args []string
+		code int
+	}{
+		{[]string{"merge", "saved.json"}, 0},
+		{[]string{"merge", "absent.json"}, 5},
+		{[]string{"report", "--input", "saved.json", "--format=pdf"}, 2},
+		{[]string{"report", "--format=pdf"}, 2},
+		{[]string{"merge", "--input", "saved.json", "saved.json"}, 2},
+		{[]string{"show", "--format", "html", "missing"}, 2},
+		{[]string{"explain", "--compare", "saved.json", "missing"}, 2},
+		{[]string{"report", "--output", "other.json"}, 2},
+		{[]string{"report", "--input", "saved.json", "extra"}, 2},
+		{[]string{"explain", "--input", "saved.json"}, 2},
+		{[]string{"show", "--input", "saved.json", "missing"}, 2},
+		{[]string{"report", "--input", "saved.json", "--compare", "absent.json"}, 5},
+		{[]string{"merge", "--output", "absent/merged.json", "saved.json"}, 5},
+	} {
+		var out, diagnostic bytes.Buffer
+		code := Execute(t.Context(), dir, tc.args, &out, &diagnostic)
+		if code != tc.code || (diagnostic.Len() == 0) != (tc.code == 0) {
+			t.Errorf("%v = %d, diagnostics %q, want %d", tc.args, code, diagnostic.String(), tc.code)
+		}
+	}
+	if _, err := readReport(dir, nativeFile); err != nil {
+		t.Errorf("default merge output is not readable: %v", err)
+	}
+	if code := Execute(t.Context(), dir, []string{"report", "--input", "saved.json"}, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("rendering the default report exited %d", code)
+	}
+	for _, name := range []string{"report.json", "stryker.json"} {
+		if info, err := os.Stat(filepath.Join(dir, "mjul-report", name)); err != nil || info.Size() == 0 {
+			t.Errorf("default report %s is absent or empty: %v", name, err)
+		}
+	}
+	for _, command := range []string{"show", "explain"} {
+		if code := Execute(t.Context(), dir, []string{command, "--input", "absent.json", "0011223344556677"}, io.Discard, io.Discard); code != 5 {
+			t.Errorf("%s with a missing report exited %d", command, code)
+		}
+	}
+}
+
+func TestReportDirectoryAndMergePreserveObstructions(t *testing.T) {
+	const data = `{"schemaVersion":1,"files":{},"mutants":[],"selection":[],"shard":"1/1","threshold":"0.00%","outcome":"passed","skips":[]}`
+	for _, block := range []string{"mjul-report", "mjul-report/.gitignore", nativeFile} {
+		root := t.TempDir()
+		file := filepath.Join(root, "single.json")
+		if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(root, filepath.FromSlash(block))
+		if block == "mjul-report" {
+			if err := os.WriteFile(path, []byte("keep"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"report", "--input", file}, {"merge", file}} {
+			var diag bytes.Buffer
+			if code := Execute(t.Context(), root, args, io.Discard, &diag); code != 5 || diag.Len() == 0 {
+				t.Errorf("%s: %v exited %d with %q despite a blocked report output", block, args, code, diag.String())
+			}
+		}
+		if code := Execute(t.Context(), root, []string{"merge", "--output", "separate.json", file}, io.Discard, io.Discard); code != 0 {
+			t.Errorf("unrelated report obstruction %s blocked a custom merge destination: %d", block, code)
+		}
+		if got, err := os.Stat(path); err != nil || got.IsDir() != (block != "mjul-report") {
+			t.Errorf("obstruction %q changed: %v, %v", block, got, err)
+		}
+	}
+	missing := filepath.Join(t.TempDir(), "missing")
+	var pathErr *os.PathError
+	if _, err := reportDirectory(missing); !errors.As(err, &pathErr) || pathErr.Op != "mkdir" {
+		t.Errorf("missing report parent: %v", err)
+	}
+}
+
+func TestNativeReportErrorsIdentifyTheReadAndDecodeSteps(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := readReport(dir, "absent.json"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing report returned %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "broken.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readReport(dir, "broken.json"); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("invalid JSON returned %v", err)
+	}
+}
+
+type rejectFirstWrite struct{ calls int }
+
+func (w *rejectFirstWrite) Write(p []byte) (int, error) {
+	w.calls++
+	if w.calls == 1 {
+		return 0, io.ErrClosedPipe
+	}
+	return len(p), nil
+}
+
+func TestSavedCommandDiagnosticsStayOnTheSelectedStream(t *testing.T) {
+	unexpected, err := os.CreateTemp(t.TempDir(), "process-stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := os.Stderr
+	os.Stderr = unexpected
+	defer func() {
+		os.Stderr = stderr
+		if err := unexpected.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	var diag bytes.Buffer
+	if code := Execute(t.Context(), t.TempDir(), []string{"report", "--unknown"}, io.Discard, &diag); code != 2 || diag.Len() == 0 {
+		t.Errorf("invalid option returned %d, %q", code, diag.String())
+	}
+	if info, err := unexpected.Stat(); err != nil || info.Size() != 0 {
+		t.Errorf("flag parser also wrote to process stderr: %v, %v", info, err)
+	}
+}

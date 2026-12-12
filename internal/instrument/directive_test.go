@@ -62,6 +62,11 @@ func f(a, b int) int {
 			want: []string{"p/p.go:5-7 the result feeds a log line"},
 		},
 		{
+			name:   "the next declaration touches the end of the group",
+			source: "package p\n//mjul:ignore arithmetic the sum is a placeholder\n/* group */func f(a, b int) int {\nreturn a+b\n}\n",
+			want:   []string{"p/p.go:3-5 the sum is a placeholder"},
+		},
+		{
 			name: "before an element of a composite literal",
 			source: `package p
 
@@ -167,5 +172,20 @@ func TestDiscoverReportsEveryMalformedDirective(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), position) {
 			t.Errorf("error = %v, want a diagnostic at %s", err, position)
 		}
+	}
+}
+
+func TestDirectivesUsePhysicalColumnsAndRequireAFileName(t *testing.T) {
+	const source = "package p\n//line other.go:10\n//mjul:ignore * test fixture\n//mjul:ignore boolean second rule\nfunc f() {\n}\n"
+	file := instrument.File{Path: "p/p.go", Source: []byte(source)}
+	got, err := instrument.Discover(pkg(t, "go1.26", file), everyOperator(t))
+	if err != nil || !slices.Equal(ruleLines(got), []string{"p/p.go:5-6 test fixture", "p/p.go:5-6 second rule"}) {
+		t.Errorf("remapped directive: %q, %v", ruleLines(got), err)
+	}
+	file.Path = ""
+	_, err = instrument.Discover(pkg(t, "go1.26", file), everyOperator(t))
+	var cause *suppress.SpanError
+	if !errors.As(err, &cause) || cause.File != "" || !strings.Contains(err.Error(), ":3: ") || !strings.Contains(err.Error(), ":4: ") {
+		t.Errorf("missing file returned %v", err)
 	}
 }

@@ -22,6 +22,11 @@ func TestEachOutcomeEndsWithItsOwnExitStatus(t *testing.T) {
 		{outcome.ToolFailure, 5, "tool failure"},
 	}
 	all := outcome.All()
+	for _, o := range []outcome.Outcome{0, -1, outcome.ToolFailure + 1} {
+		if o.ExitStatus() != outcome.ToolFailure.ExitStatus() {
+			t.Errorf("unrecognized outcome %d did not produce a tool failure", o)
+		}
+	}
 	if len(all) != len(want) {
 		t.Fatalf("All() has %d outcomes, want %d", len(all), len(want))
 	}

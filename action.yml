@@ -1,0 +1,32 @@
+name: Go mutation testing
+description: Run mjul on a Go module or workspace and report the surviving mutations
+inputs:
+  directory:
+    description: Directory of the Go module or workspace
+    default: .
+  since:
+    description: Git revision from which to select changed lines
+    default: ""
+  min-score:
+    description: Minimum mutation score as a percentage
+    default: "0"
+runs:
+  using: composite
+  steps:
+    - name: Run reaching tests for each mutant
+      shell: bash
+      env:
+        MJUL_DIRECTORY: ${{ inputs.directory }}
+        MJUL_SINCE: ${{ inputs.since }}
+        MJUL_MIN_SCORE: ${{ inputs.min-score }}
+      run: |
+        set -euo pipefail
+        mjul_bin=$(mktemp -d "${RUNNER_TEMP}/mjul.XXXXXXXX")
+        trap 'rm -rf -- "${mjul_bin}"' EXIT
+        GOWORK=off go -C "${GITHUB_ACTION_PATH}" build -o "${mjul_bin}/mjul" .
+        cd -- "${MJUL_DIRECTORY}"
+        options=(--format github,stryker --min-score "${MJUL_MIN_SCORE}")
+        if [[ -n "${MJUL_SINCE}" ]]; then
+          options+=(--since "${MJUL_SINCE}")
+        fi
+        "${mjul_bin}/mjul" run "${options[@]}"
