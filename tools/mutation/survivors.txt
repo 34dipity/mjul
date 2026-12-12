@@ -20,6 +20,7 @@
 217f583d70940555 A selector bound to C has two identifier children, so descending into it finds no further selectors.
 258f713c41053ad5 A rejection removes candidates from the same successfully checked package, so rebuilding the smaller set has no independent source or parser failure in the fixture.
 265ffb2a0d3528eb After the field check, every remaining selection denotes a method whose signature has a receiver.
+275db6abda9ebdfe The caller stops on the directory read error before it uses the boolean to choose a writer.
 287fc828cc48268c The trace directory contains only regular files from the finished test and belongs to the runner, so removing it would require a filesystem fault to fail.
 2d60c52df5c0809c Rendering resets calls and output spans for every site and adds no spans for dropped sites, so neither conversion check can select a dropped site.
 2eef6067dd3c547e A missing or nonnumeric suffix leaves the remaining position unchanged, so repeating the same check once more yields the same file and line.
@@ -103,6 +104,7 @@
 92ee00d341d3213e Cancellation persists through every remaining loop iteration, so neither branch starts another job.
 93b9b0af2d412419 A Unix signal and a missing process state both give exit code minus one, so the exit code alone can't verify that the supervisor waited.
 948d376652ef981f Merge validates the completed report and the native encoder has no unsupported value types, so rendering the merged value can't introduce a formatting error.
+9d29587aadc969ab When the output directory lookup fails, the command returns the error before checking whether the output needs the report lock.
 9f1e0fee7479697e No declaration at the opening func token or beyond the closing brace can bind a variable inside the function literal.
 a0dab8896cab6123 The JSON encoder supports every string key and string path in the overlay manifest.
 a2af939c44ea27fe With all wrapping flags clear, the builder writes just the replacement operator and keeps both original token offsets.
