@@ -3,3 +3,4 @@
 *.test
 *.out
 mise.local.toml
+testdata/rapid/

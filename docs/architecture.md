@@ -160,9 +160,18 @@ On request it also writes HTML, Markdown, SARIF, and GitHub Actions annotations.
 
 ## Mutant identity
 
+This section is implemented in `internal/core/identity`.
+
 A mutant's identifier is 16 lowercase hexadecimal digits, the first eight bytes of a SHA-256 digest.
-The digest covers the netstring encoding of nine fields: the module-relative path with `/` separators, the start line and column, the end line and column, the operator, the variant, the original text, and the replacement text.
+The digest covers the netstring encoding of ten fields.
+They are the module path, the module-relative path with `/` separators, the start line and column, the end line and column, the operator, the variant, the original text, and the replacement text.
 A netstring is a field's decimal length in bytes, a colon, the bytes, and a comma, so no two lists of fields share an encoding.
+The module path keeps two modules of one workspace apart, and it doesn't depend on the directory that runs mjul.
+
+A key refuses fields that can't name a mutant: an empty module path, operator, variant, or original text, a file path that isn't clean, relative, and slash-separated, and a position before line 1, column 1.
+It also refuses an end before the start and a replacement equal to the original text.
+Columns count bytes from 1, as `go/token` does.
+A set of mutants refuses two with one identifier and names both, so a duplicate discovery or a truncated digest collision fails the run instead of switching two guards.
 
 ## Code structure
 
