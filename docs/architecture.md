@@ -194,6 +194,15 @@ It also refuses an end before the start and a replacement equal to the original 
 Columns count bytes from 1, as `go/token` does.
 A set of mutants refuses two with one identifier and names both, so a duplicate discovery or a truncated digest collision fails the run instead of switching two guards.
 
+## Patches
+
+This section is implemented in `internal/core/patch`.
+
+A key's textual patch replaces the bytes from its start position up to its end position with its replacement text.
+Applying it refuses a position outside the source and a span whose bytes differ from the key's original text, so a stale key never patches other code.
+The rendered diff is one unified hunk with three lines of context, and it marks a missing final newline the way `git apply` expects.
+A property test checks every hunk against the source and the patched lines at its stated start.
+
 ## Code structure
 
 The decisions live in a pure core under `internal/core`, which imports no package that touches the file system, processes, the clock, or the environment.
