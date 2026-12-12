@@ -258,6 +258,9 @@ func TestReportDirectoryAndMergePreserveObstructions(t *testing.T) {
 			if code := Execute(t.Context(), root, args, io.Discard, &diag); code != 5 || diag.Len() == 0 {
 				t.Errorf("%s: %v exited %d with %q despite a blocked report output", block, args, code, diag.String())
 			}
+			if block == "mjul-report/.gitignore" && (!strings.Contains(diag.String(), "not a regular file") || !strings.Contains(diag.String(), path)) {
+				t.Errorf("missing metadata obstruction: %q", diag.String())
+			}
 		}
 		if code := Execute(t.Context(), root, []string{"merge", "--output", "separate.json", file}, io.Discard, io.Discard); code != 0 {
 			t.Errorf("unrelated report obstruction %s blocked a custom merge destination: %d", block, code)
@@ -325,7 +328,7 @@ func TestReportPublicationRetiresOnlyPreviousProjections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"notes.txt", "report.sarif"} {
+	for _, name := range []string{"notes.txt", "report.sarif", ".gitignore"} {
 		if err := os.WriteFile(filepath.Join(path, name), []byte("private"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -350,7 +353,7 @@ func TestReportPublicationRetiresOnlyPreviousProjections(t *testing.T) {
 			t.Errorf("obsolete projection %q remains: %v", name, err)
 		}
 	}
-	for _, name := range []string{"notes.txt", "report.sarif"} {
+	for _, name := range []string{"notes.txt", "report.sarif", ".gitignore"} {
 		if data, err := os.ReadFile(filepath.Join(path, name)); err != nil || string(data) != "private" {
 			t.Errorf("unrelated file %q changed: %q, %v", name, data, err)
 		}
@@ -360,5 +363,48 @@ func TestReportPublicationRetiresOnlyPreviousProjections(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(path, "stryker.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("obsolete projection after merge: %v", err)
+	}
+}
+
+func TestReportDirectoryPropagatesAnIgnoreFileWriteError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows directory permissions do not enforce Unix write bits")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mjul-report")
+	if err := os.Mkdir(path, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(path, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := os.WriteFile(filepath.Join(path, "probe"), nil, 0o600); err == nil {
+		t.Skip("the test process can write to a read-only directory")
+	} else if !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
+	if _, err := reportDirectory(dir); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("creating the ignore file returned %v", err)
+	}
+}
+
+func TestAnnotationPathsAreRelativeOnlyWithinTheActionWorkspace(t *testing.T) {
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace")
+	t.Setenv("GITHUB_WORKSPACE", workspace)
+	for dir, want := range map[string]string{
+		workspace:                      "",
+		filepath.Join(root, "sibling"): "",
+		filepath.Join(workspace, "pkg", "nested"): "pkg/nested/",
+	} {
+		if got := annotationPrefix(dir); got != want {
+			t.Errorf("annotation prefix for %q = %q, want %q", dir, got, want)
+		}
+	}
+	t.Setenv("GITHUB_WORKSPACE", "")
+	if got := annotationPrefix("local"); got != "" {
+		t.Errorf("local invocation added prefix %q", got)
 	}
 }

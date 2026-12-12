@@ -447,3 +447,12 @@ func TestMarkdownKeepsTheHeadingAndFencesEachBlockOfSource(t *testing.T) {
 		t.Fatalf("unexpected Markdown block:\n%s", data)
 	}
 }
+
+func TestValidationRetainsTheInvalidThresholdValue(t *testing.T) {
+	r := sample(t)
+	r.Threshold = "101.00%"
+	var issue *verdict.ThresholdError
+	if err := r.Validate(); !errors.As(err, &issue) || issue.Input != "101.00" {
+		t.Errorf("unexpected threshold diagnostic: %v", err)
+	}
+}

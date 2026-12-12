@@ -200,6 +200,18 @@ func TestRunWithoutTestsReportsEveryCandidateAsUncovered(t *testing.T) {
 			t.Errorf("uncovered candidate %s was classified as %+v", m.ID, m)
 		}
 	}
+	t.Run("action output", func(t *testing.T) {
+		t.Setenv("MJUL_GITHUB_ACTION", "1")
+		t.Setenv("GITHUB_WORKSPACE", filepath.Dir(root))
+		t.Setenv("GITHUB_STEP_SUMMARY", "")
+		var annotations, log bytes.Buffer
+		code := cli.Execute(t.Context(), root, []string{"run", "--workers=1", "--format=github"}, &annotations, &log)
+		prefix := "::notice file=" + filepath.Base(root) + "/sum.go,"
+		if code != 0 || strings.Count(annotations.String(), prefix) != 2 || strings.Contains(annotations.String(), "Mutation score") ||
+			!strings.Contains(log.String(), "Mutation score") || strings.Contains(log.String(), "::notice") {
+			t.Fatalf("action streams: status %d, declarations %q, log %q", code, annotations.String(), log.String())
+		}
+	})
 	for _, tc := range []struct {
 		flags  []string
 		writer io.Writer
