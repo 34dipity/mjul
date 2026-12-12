@@ -76,6 +76,10 @@ func TestApplyReplacesTheSpanAndDiffRendersAUnifiedHunk(t *testing.T) {
 			want: "--- a/pkg/f.go\n+++ b/pkg/f.go\n@@ -1,1 +1,2 @@\n a\n+b\n",
 		},
 		{
+			name: "remove the only line", source: "a\n", original: "a\n", replacement: "",
+			want: "--- a/pkg/f.go\n+++ b/pkg/f.go\n@@ -1,1 +0,0 @@\n-a\n",
+		},
+		{
 			name: "remove the last full line", source: "a\nb\n", original: "b\n", replacement: "",
 			want: "--- a/pkg/f.go\n+++ b/pkg/f.go\n@@ -1,2 +1,1 @@\n a\n-b\n",
 		},
