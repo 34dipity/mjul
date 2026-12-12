@@ -161,9 +161,11 @@ func TestDiscoverRefusesAMalformedDirectiveWithItsPosition(t *testing.T) {
 }
 
 func TestDiscoverReportsEveryMalformedDirective(t *testing.T) {
-	source := "package p\n\n//mjul:ignore\nfunc f() {}\n\n//mjul:what\nfunc g() {}\n"
+	source := "package p\n\n//mjul:ignore\n//mjul:later\nfunc f() {}\n\n//mjul:what\nfunc g() {}\n"
 	_, err := instrument.Discover(pkg(t, "go1.26", instrument.File{Path: "p/p.go", Source: []byte(source)}), everyOperator(t))
-	if err == nil || !strings.Contains(err.Error(), "p/p.go:3: ") || !strings.Contains(err.Error(), "p/p.go:6: ") {
-		t.Errorf("error = %v, want both p/p.go:3 and p/p.go:6", err)
+	for _, position := range []string{"p/p.go:3: ", "p/p.go:4: ", "p/p.go:7: "} {
+		if err == nil || !strings.Contains(err.Error(), position) {
+			t.Errorf("error = %v, want a diagnostic at %s", err, position)
+		}
 	}
 }

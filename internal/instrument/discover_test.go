@@ -1,8 +1,10 @@
 package instrument_test
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -27,6 +29,16 @@ func (b *Builder) WriteString(s string) (int, error) {
 }
 
 func Repeat(s string, n int) string { return s }
+
+type Count uint64
+
+type count uint64
+
+func Tally() count { return 0 }
+
+type ready bool
+
+func Ready() ready { return false }
 `
 
 type fakeImporter map[string]*types.Package
@@ -38,18 +50,45 @@ func (f fakeImporter) Import(path string) (*types.Package, error) {
 	return nil, fmt.Errorf("no package %q", path)
 }
 
+var fakeSources = map[string]string{
+	"strings":       stringsSource,
+	"os":            "package os\n\ntype File struct{ name string }\n\nfunc (f *File) Close() error { return nil }\n\nfunc Create(name string) (*File, error) { return &File{name}, nil }\n\nfunc Getenv(key string) string { return key }\n",
+	"path/filepath": "package filepath\n\nfunc Join(elem ...string) string { return elem[0] }\n",
+	"sync/atomic":   "package atomic\n\ntype Bool struct{ v uint32 }\n\nfunc (x *Bool) Load() bool { return x.v != 0 }\n\nfunc (x *Bool) Swap(b bool) bool { return x.v != 0 }\n",
+}
+
 func importer(t testing.TB) types.Importer {
 	t.Helper()
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "strings.go", stringsSource, 0)
-	if err != nil {
-		t.Fatal(err)
+	return fakes(t)
+}
+
+func fakes(t testing.TB) fakeImporter {
+	t.Helper()
+	imp := fakeImporter{"unsafe": types.Unsafe}
+	for path, source := range fakeSources {
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, path+".go", source, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pkg, err := (&types.Config{}).Check(path, fset, []*ast.File{file}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		imp[path] = pkg
 	}
-	pkg, err := (&types.Config{}).Check("strings", fset, []*ast.File{file}, nil)
-	if err != nil {
-		t.Fatal(err)
+	return imp
+}
+
+func packageImporter(t testing.TB) types.Importer {
+	t.Helper()
+	imp := fakeImporter{}
+	for path, pkg := range fakes(t) {
+		if path == "strings" || path == "unsafe" {
+			imp[path] = pkg
+		}
 	}
-	return fakeImporter{"strings": pkg}
+	return imp
 }
 
 func pkg(t testing.TB, version string, files ...instrument.File) instrument.Package {
@@ -59,7 +98,7 @@ func pkg(t testing.TB, version string, files ...instrument.File) instrument.Pack
 		ImportPath: "example.com/m/p",
 		GoVersion:  version,
 		Files:      files,
-		Importer:   importer(t),
+		Importer:   packageImporter(t),
 	}
 }
 
@@ -154,12 +193,30 @@ func b[T bits](x, y T, n uint) T {
 `,
 		operators: []string{"bitwise"},
 		want: []string{
+			"6 bitwise/xor-to-and x&y | x ^ y&^x<<n>>n -> (x&y | x) & (y&^x<<n>>n)",
 			"6 bitwise/and-to-or & -> |",
 			"6 bitwise/or-to-and | -> &",
-			"6 bitwise/xor-to-and ^ -> &",
 			"6 bitwise/and-not-to-and &^ -> &",
 			"6 bitwise/shl-to-shr << -> >>",
 			"6 bitwise/shr-to-shl >> -> <<",
+		},
+	},
+	{
+		name: "a replacement that binds differently keeps the operands grouped",
+		source: `package p
+
+func f(a, b, c int, x, y, z bool) (int, int, bool) {
+	return a ^ b&c, a&b | c, x || y && z
+}
+`,
+		operators: []string{"bitwise", "logical"},
+		want: []string{
+			"4 bitwise/xor-to-and ^ b&c -> & (b&c)",
+			"4 bitwise/and-to-or b&c -> (b|c)",
+			"4 bitwise/and-to-or & -> |",
+			"4 bitwise/or-to-and | -> &",
+			"4 logical/or-to-and || y && z -> && (y && z)",
+			"4 logical/and-to-or y && z -> (y || z)",
 		},
 	},
 	{
@@ -223,6 +280,40 @@ func n(ok bool, x int) int {
 			"7 branch-constant/for-false !ok -> false",
 			"8 negate-condition/remove-not ! -> ",
 			"10 invert-negative skip: constant expression",
+		},
+	},
+	{
+		name: "replacements right after a keyword",
+		source: `package p
+
+func f(c bool, x int) int {
+	if!c {
+		return-x
+	}
+	return x
+}
+`,
+		operators: []string{"negate-condition", "invert-negative", "branch-constant"},
+		want: []string{
+			"4 negate-condition/negate-if !c -> !(!c)",
+			"4 negate-condition/remove-not ! ->  ",
+			"4 branch-constant/if-true !c ->  true",
+			"4 branch-constant/if-false !c ->  false",
+			"5 invert-negative/remove-minus - ->  ",
+		},
+	},
+	{
+		name: "replacements right before another operator",
+		source: `package p
+
+func f(a, b int) (int, bool) {
+	return 0+-a, a<=-b
+}
+`,
+		operators: []string{"arithmetic", "boundary"},
+		want: []string{
+			"4 arithmetic/add-to-sub + -> - ",
+			"4 boundary/le-to-lt <= -> < ",
 		},
 	},
 	{
@@ -501,6 +592,90 @@ Outer:
 		},
 	},
 	{
+		name: "loop control in a loop that ends a function",
+		source: `package p
+
+func next(ch chan int) int {
+	for {
+		v := <-ch
+		if v < 0 {
+			continue
+		}
+		return v
+	}
+}
+
+func drain(ch chan int) int {
+	n := 0
+	for {
+		if <-ch < 0 {
+			continue
+		}
+		if n++; n > 9 {
+			break
+		}
+	}
+	return n
+}
+`,
+		operators: []string{"loop-control"},
+		want: []string{
+			"17 loop-control/continue-to-break continue -> break",
+			"20 loop-control/break-to-continue break -> continue",
+			"7 loop-control/continue-to-break skip: breaks the loop that ends a function with results",
+		},
+	},
+	{
+		name: "unions of types in constraints",
+		source: `package p
+
+type small interface{ int8 | int }
+
+func f[T int8 | uint](x T) T { return x | 1 }
+`,
+		operators: []string{"bitwise"},
+		want: []string{
+			"5 bitwise/or-to-and | -> &",
+		},
+	},
+	{
+		name: "a replacement must compile for every member of a type set",
+		source: `package p
+
+type numbers interface{ ~int | ~float64 }
+type mixed interface{ ~int | ~string }
+type nested interface{ mixed }
+func numeric[T numbers](a, b T) T { return a + b }
+func withString[T mixed](a, b T) T { return a + b }
+func withInt[T ~string | ~int](a, b T) T { return a + b }
+func indirect[T nested](a, b T) T { return a + b }
+func compare[T nested](a, b T) bool { return a < b }
+`,
+		operators: []string{"arithmetic", "boundary"},
+		want: []string{
+			"6 arithmetic/add-to-sub + -> -",
+			"10 boundary/lt-to-le < -> <=",
+		},
+	},
+	{
+		name: "sites inside constant expressions that never run",
+		source: `package p
+
+import "unsafe"
+
+var a, b int
+
+const n = len([2]int{a + b, 0})
+
+const s = unsafe.Sizeof(a - b)
+`,
+		operators: []string{"arithmetic"},
+		want: []string{
+			"7 arithmetic skip: constant expression",
+			"9 arithmetic skip: constant expression",
+		},
+	},
+	{
 		name: "zero returns",
 		source: `package p
 
@@ -630,6 +805,185 @@ func TestDiscoverSkipsAFileWhoseLanguageVersionPredatesGenerics(t *testing.T) {
 	if got := render(d); !slices.Equal(got, []string{"1 file skip: language version before go1.21"}) {
 		t.Errorf("got %q", got)
 	}
+	atMinimum, err := instrument.Discover(pkg(t, "go1.21", instrument.File{Path: "p/p.go", Source: []byte(source)}), everyOperator(t))
+	if err != nil || len(atMinimum.Candidates) == 0 {
+		t.Errorf("no candidates at the minimum supported language version: %v", err)
+	}
+}
+
+func TestReturnZeroSpellsParenthesizedAndPredeclaredResultTypes(t *testing.T) {
+	const source = `package p
+import "unsafe"
+type record struct { N int }
+func values() (r (record), s string, b bool, n uint, c complex128, p *int, data []byte, a [2]int, ch chan int) {
+	return record{2}, "x", true, 1, 1i, new(int), []byte{2}, [2]int{9,1}, make(chan int)
+}
+func ptr() unsafe.Pointer { return unsafe.Pointer(new(int)) }
+func hidden() bool { false := true; _ = false; return true }
+`
+	p := pkg(t, "go1.26", instrument.File{Path: "p/p.go", Source: []byte(source)})
+	d, err := instrument.Discover(p, everyOperator(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range d.Candidates {
+		f := c.Key().Fields()
+		if f.Operator == "return-zero" {
+			got = append(got, f.Replacement)
+		}
+	}
+	want := []string{`return record{}, "", false, 0, 0, nil, nil, [2]int{}, nil`, "return nil"}
+	if !slices.Equal(got, want) || !slices.ContainsFunc(d.Skips, func(s instrument.Skip) bool {
+		return s.Start.Line == 8 && s.Reason == instrument.UnspellableZero
+	}) {
+		t.Errorf("return-zero replacements %q, skips %v", got, d.Skips)
+	}
+	checkCandidates(t, importer(t), []byte(source), d)
+}
+
+func TestBooleanMapKeysRequireTwoConstantBooleanKeysForADuplicate(t *testing.T) {
+	const source = `package p
+func keys(dynamic bool) {
+	_ = map[any]int{true: 1, 7: 2}
+	_ = map[bool]int{true: 1, dynamic: 2}
+	_ = map[bool]int{(!false): 1, false: 2}
+}
+`
+	p := pkg(t, "go1.26", instrument.File{Path: "p/p.go", Source: []byte(source)})
+	d, err := instrument.Discover(p, everyOperator(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var flips, duplicates []int
+	for _, c := range d.Candidates {
+		if f := c.Key().Fields(); f.Operator == "boolean" {
+			flips = append(flips, f.Start.Line)
+		}
+	}
+	for _, s := range d.Skips {
+		if s.Reason == instrument.DuplicateKey {
+			duplicates = append(duplicates, s.Start.Line)
+		}
+	}
+	if !slices.Equal(flips, []int{3, 4}) || !slices.Equal(duplicates, []int{5, 5}) {
+		t.Errorf("Boolean flips at %v, duplicate keys at %v", flips, duplicates)
+	}
+}
+
+func TestBooleanMapKeySuppressionAgreesWithTheLiteralPatch(t *testing.T) {
+	const mark = "/*target*/"
+	for _, tc := range []struct {
+		name, literal string
+		duplicate     bool
+	}{
+		{"named and builtin", "map[any]int{B(/*target*/true):1, false:2}", false},
+		{"distinct named types", "map[any]int{B(/*target*/true):1, C(false):2}", false},
+		{"aliases of one type", "map[any]int{B(/*target*/true):1, A(false):2}", true},
+		{"untyped and builtin", "map[any]int{/*target*/true:1, bool(false):2}", true},
+		{"contextual conversion", "map[B]int{/*target*/true:1, B(false):2}", true},
+		{"constant expression stays true", "map[bool]int{/*target*/true || true:1, false:2}", false},
+		{"constant expression changes", "map[bool]int{!/*target*/true:1, true:2}", true},
+		{"dynamic key", "map[any]int{flag == /*target*/true:1, true:2, false:3}", false},
+		{"elided inner map type", "[]map[any]int{{B(/*target*/true):1, false:2}}", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const prefix = "package p\ntype B bool\ntype C bool\ntype A = B\nfunc keys(flag bool) { _ = "
+			source := prefix + tc.literal + " }\n"
+			start := strings.Index(source, mark) + len(mark)
+			p := pkg(t, "go1.26", instrument.File{Path: "p.go", Source: []byte(source)})
+			literal := source[:start] + "false" + source[start+len("true"):]
+			typeError := typeCheck(t, p.Importer, map[string][]byte{"p.go": []byte(literal)})
+			if (typeError != nil) != tc.duplicate || typeError != nil && !strings.Contains(typeError.Error(), "duplicate key") {
+				t.Fatalf("unexpected result from the type checker for the literal patch: %v", typeError)
+			}
+			d, err := instrument.Discover(p, everyOperator(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pos := identity.Position{Line: 5, Column: start - strings.LastIndex(source[:start], "\n")}
+			found := slices.ContainsFunc(d.Candidates, func(c instrument.Candidate) bool {
+				f := c.Key().Fields()
+				return f.Operator == "boolean" && f.Start == pos
+			})
+			skipped := slices.ContainsFunc(d.Skips, func(s instrument.Skip) bool {
+				return s.Reason == instrument.DuplicateKey && s.Start == pos
+			})
+			if found == tc.duplicate || skipped != tc.duplicate {
+				t.Errorf("candidate %t, duplicate-key skip %t, compiler reports %v", found, skipped, typeError)
+			}
+		})
+	}
+}
+
+func TestBooleanAndBranchPatchesStillBuildWhenBooleanNamesAreShadowed(t *testing.T) {
+	const source = `package p
+func F(x bool) bool {
+	true := 7
+	_ = true
+	if x { return false }
+	return x
+}
+func G(x bool) bool {
+	false, true := 3, 4
+	_ = false + true
+	if x { return x }
+	for x { break }
+	return x
+}
+`
+	p := pkg(t, "go1.26", instrument.File{Path: "p.go", Source: []byte(source)})
+	d, err := instrument.Discover(p, everyOperator(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, c := range d.Candidates {
+		k := c.Key()
+		f := k.Fields()
+		if f.Operator != "boolean" && f.Operator != "branch-constant" {
+			continue
+		}
+		count++
+		patched, err := patch.Apply([]byte(source), k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := typeCheck(t, p.Importer, map[string][]byte{"p.go": patched.Result()}); err != nil {
+			t.Errorf("the literal %s/%s patch does not build at line %d: %v", f.Operator, f.Variant, f.Start.Line, err)
+		}
+		value, err := types.Eval(token.NewFileSet(), nil, token.NoPos, f.Replacement)
+		want := strings.HasSuffix(f.Variant, "true")
+		if err != nil || value.Value == nil || value.Value.Kind() != constant.Bool || constant.BoolVal(value.Value) != want {
+			t.Errorf("%s/%s replaces the expression with %q, want the Boolean value %t", f.Operator, f.Variant, f.Replacement, want)
+		}
+	}
+	if count != 6 {
+		t.Errorf("found %d Boolean and branch replacements, want 6", count)
+	}
+}
+
+func TestDiscardedConstantExpressionsHaveNoAssignmentEffect(t *testing.T) {
+	const source = "package p\nfunc discard(f func() int) {\n _ = 1 + 2\n _ = int(3)\n _, _ = 1 + 2, f()\n _ = f()\n}\n"
+	p := pkg(t, "go1.26", instrument.File{Path: "p.go", Source: []byte(source)})
+	d, err := instrument.Discover(p, everyOperator(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deleted, unchanged []int
+	for _, c := range d.Candidates {
+		if f := c.Key().Fields(); f.Variant == "delete-assignment" {
+			deleted = append(deleted, f.Start.Line)
+		}
+	}
+	for _, s := range d.Skips {
+		if s.Variant == "delete-assignment" && s.Reason == instrument.NoEffect {
+			unchanged = append(unchanged, s.Start.Line)
+		}
+	}
+	if !slices.Equal(deleted, []int{5, 6}) || !slices.Equal(unchanged, []int{3, 4}) {
+		t.Errorf("deleted assignments at %v, unchanged expressions at %v", deleted, unchanged)
+	}
 }
 
 func TestDiscoverHonorsTheSelection(t *testing.T) {
@@ -644,6 +998,100 @@ func TestDiscoverHonorsTheSelection(t *testing.T) {
 	}
 	if got := render(d); !slices.Equal(got, []string{"5 arithmetic/add-to-sub + -> -"}) {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestDiscoveryReportsOnlySelectedSkipsAndRequiresAModuleIdentity(t *testing.T) {
+	const source = "package p\nconst fixed = 1+2\nfunc Add(a, b int) int { return a+b }\n"
+	file := instrument.File{Path: "p/p.go", Source: []byte(source)}
+	selection, err := catalog.Select(catalog.All, nil, []catalog.Operator{catalog.Arithmetic})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := instrument.Discover(pkg(t, "go1.26", file), selection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range d.Skips {
+		if s.Operator == catalog.Arithmetic {
+			t.Errorf("recorded an excluded arithmetic operator: %+v", s)
+		}
+	}
+	p := pkg(t, "go1.26", file)
+	p.Module = ""
+	var invalid *identity.KeyError
+	if _, err := instrument.Discover(p, everyOperator(t)); !errors.As(err, &invalid) || invalid.Problem != identity.EmptyModule {
+		t.Errorf("discovering candidates without a module identity returned %v", err)
+	}
+}
+
+func TestControlTransfersAndCallDeletionsAgreeWithTheTypeChecker(t *testing.T) {
+	const mark = "/*target*/"
+	for _, tc := range []struct {
+		name, decl, original, replacement string
+		operator                          catalog.Operator
+	}{
+		{"break to enclosing for", "func f() { Outer: for { switch 1 { case 1: /*target*/break Outer }; return } }", "break", "continue", catalog.LoopControl},
+		{"break to enclosing switch", "func f() { Outer: switch { default: for { /*target*/break Outer } } }", "break", "continue", catalog.LoopControl},
+		{"unlabeled break under a switch label", "func f(b bool) { S: switch b { case true: /*target*/break; default: break S } }", "break", "continue", catalog.LoopControl},
+		{"different inner label from target", "func f(b bool) { L: for { S: switch { default: if b { break S }; /*target*/break L } } }", "break", "continue", catalog.LoopControl},
+		{"break inside a closure", "func f() { for { func(){ switch { default: /*target*/break } }(); break } }", "break", "continue", catalog.LoopControl},
+		{"break inside a range", "func f(xs []int) { for range xs { switch { default: /*target*/break } } }", "break", "continue", catalog.LoopControl},
+		{"continue in a terminating loop", "func f() int { for { if true { /*target*/continue } } }", "continue", "break", catalog.LoopControl},
+		{"continue in an inner loop", "func f() int { for { Inner: for { /*target*/continue Inner } } }", "continue", "break", catalog.LoopControl},
+		{"continue to a terminating outer loop", "func f() int { Outer: for { switch { default: for { /*target*/continue Outer } } } }", "continue", "break", catalog.LoopControl},
+		{"unrelated inner break", "func f() int { Outer: for { for { break }; /*target*/continue Outer } }", "continue", "break", catalog.LoopControl},
+		{"intervening inner label", "func f() int { Outer: for { Inner: for { if false { break Inner }; /*target*/continue Outer } } }", "continue", "break", catalog.LoopControl},
+		{"terminating then branch", "func f(b bool) int { if b { for { /*target*/continue } } else { return 1 } }", "continue", "break", catalog.LoopControl},
+		{"existing break to outer loop", "func f() int { Outer: for { if false { break Outer }; /*target*/continue Outer }; return 7 }", "continue", "break", catalog.LoopControl},
+		{"terminating branch", "func f(b bool) int { if b { for { select { default: /*target*/continue } } } else { return 0 } }", "continue", "break", catalog.LoopControl},
+		{"nested switch", "func f() int { for { switch { default: /*target*/continue } } }", "continue", "break", catalog.LoopControl},
+		{"nested type switch", "func f(x any) int { for { switch x.(type) { default: /*target*/continue } } }", "continue", "break", catalog.LoopControl},
+		{"loop followed by a return", "func f(b bool) int { for { if b { break }; /*target*/continue }; return 1 }", "continue", "break", catalog.LoopControl},
+		{"loop terminating a labeled select branch", "func f() int { L: select { default: for { if false { goto L }; /*target*/continue } } }", "continue", "break", catalog.LoopControl},
+		{"fallthrough followed by a terminating loop", "func f(n int) int { switch n { case 1: fallthrough; default: for { /*target*/continue } } }", "continue", "break", catalog.LoopControl},
+		{"single assignment", "func f() { var x int; x = 1; /*target*/println(x) }", "println(x)", "", catalog.CallDeletion},
+		{"last read in assignment", "var sink int; func f() { x := 1; /*target*/sink = x }", "sink = x", "", catalog.StatementDeletion},
+		{"assignment uses a parameter", "var sink int; func f(x int) { /*target*/sink = x }", "sink = x", "", catalog.StatementDeletion},
+		{"shadowed built-in inside a branch", "func f(panic func(int)) int { /*target*/panic(1); return 0 }", "panic(1)", "", catalog.CallDeletion},
+		{"type switch variable", "func f(i any) { switch v := i.(type) { case int: /*target*/println(v) } }", "println(v)", "", catalog.CallDeletion},
+		{"call beside another input", "func f() { var x int; x = 2; /*target*/println(x); println(0) }", "println(x)", "", catalog.CallDeletion},
+		{"tuple assignment", "func f() { var x, y int; x, y = 1, 2; /*target*/println(x, y) }", "println(x, y)", "", catalog.CallDeletion},
+		{"partial short declaration", "func f() { x := 1; x, y := 2, 3; _ = y; /*target*/println(x) }", "println(x)", "", catalog.CallDeletion},
+		{"compound assignment", "func f() { x := 1; x += 2; /*target*/println(x) }", "println(x)", "", catalog.CallDeletion},
+		{"range assignment", "func f(xs []int) { var x int; for x = range xs {}; /*target*/println(x) }", "println(x)", "", catalog.CallDeletion},
+		{"named result", "func f() (x int) { /*target*/println(x); return }", "println(x)", "", catalog.CallDeletion},
+		{"receiver", "type T int; func (v T) F() { /*target*/println(v) }", "println(v)", "", catalog.CallDeletion},
+		{"closed-over local and inner definition", "func f(run func(func())) { x := 2; /*target*/run(func(){ y := 3; println(y, x) }) }", "run(func(){ y := 3; println(y, x) })", "", catalog.CallDeletion},
+		{"self-contained inner definitions", "func f(run func(func())) { /*target*/run(func(){ x := 2; println(x) }) }", "run(func(){ x := 2; println(x) })", "", catalog.CallDeletion},
+		{"multiple uses", "func f() { x := 1; _ = x; /*target*/println(x, x) }", "println(x, x)", "", catalog.CallDeletion},
+		{"shadowed panic", "func f(p int) { panic := func(int){}; /*target*/panic(p) }", "panic(p)", "", catalog.CallDeletion},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := "package p\n" + tc.decl + "\n"
+			start := strings.Index(source, mark) + len(mark)
+			if start < len(mark) || !strings.HasPrefix(source[start:], tc.original) {
+				t.Fatal("invalid marked control transfer or call")
+			}
+			pos := identity.Position{Line: strings.Count(source[:start], "\n") + 1, Column: start - strings.LastIndexByte(source[:start], '\n')}
+			p := pkg(t, "go1.26", instrument.File{Path: "p.go", Source: []byte(source)})
+			d, err := instrument.Discover(p, everyOperator(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := source[:start] + tc.replacement + source[start+len(tc.original):]
+			typeError := typeCheck(t, p.Importer, map[string][]byte{"p.go": []byte(changed)})
+			found := slices.ContainsFunc(d.Candidates, func(c instrument.Candidate) bool {
+				f := c.Key().Fields()
+				return f.Start == pos && f.Operator == tc.operator.String() && f.Replacement == tc.replacement
+			})
+			explained := slices.ContainsFunc(d.Skips, func(s instrument.Skip) bool {
+				return s.Start == pos && s.Operator == tc.operator && (s.Reason == instrument.NoLoop || s.Reason == instrument.BreaksTerminatingLoop || s.Reason == instrument.RemovesLastUse)
+			})
+			if found != (typeError == nil) || explained != (typeError != nil) {
+				t.Errorf("candidate %t, explained skip %t, independently type-checked patch: %v", found, explained, typeError)
+			}
+		})
 	}
 }
 
@@ -679,36 +1127,97 @@ func TestEveryCandidatePatchTypeChecksAndEveryKeyIsUnique(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, s := range d.Skips {
-				if _, ok := s.Operator.Variant(s.Variant); s.Variant != "" && !ok {
-					t.Errorf("a skip names the variant %s/%s that the catalog doesn't declare", s.Operator, s.Variant)
-				}
-			}
-			var keys []identity.Key
-			for _, candidate := range d.Candidates {
-				keys = append(keys, candidate.Key())
-				f := candidate.Key().Fields()
-				operator, err := catalog.ParseOperator(f.Operator)
-				if err != nil {
-					t.Error(err)
-				} else if _, ok := operator.Variant(f.Variant); !ok {
-					t.Errorf("a candidate names the variant %s/%s that the catalog doesn't declare", f.Operator, f.Variant)
-				}
-				patched, err := patch.Apply(source, candidate.Key())
-				if err != nil {
-					t.Errorf("%s: %v", candidate.Key().Fields().Operator, err)
-					continue
-				}
-				if err := typeCheck(t, imp, map[string][]byte{"p.go": patched.Result()}); err != nil {
-					f := candidate.Key().Fields()
-					t.Errorf("the patch %s/%s at line %d doesn't type-check: %v\n%s", f.Operator, f.Variant, f.Start.Line, err, patched.Diff("p/p.go"))
-				}
-			}
-			if _, err := identity.NewSet(keys); err != nil {
-				t.Error(err)
-			}
+			checkCandidates(t, imp, source, d)
 		})
 	}
+}
+
+func checkCandidates(t *testing.T, imp types.Importer, source []byte, d instrument.Discovery) {
+	t.Helper()
+	for _, s := range d.Skips {
+		if _, ok := s.Operator.Variant(s.Variant); s.Variant != "" && !ok {
+			t.Errorf("a skip names the variant %s/%s that the catalog doesn't declare", s.Operator, s.Variant)
+		}
+	}
+	var keys []identity.Key
+	for _, candidate := range d.Candidates {
+		keys = append(keys, candidate.Key())
+		f := candidate.Key().Fields()
+		operator, err := catalog.ParseOperator(f.Operator)
+		if err != nil {
+			t.Error(err)
+		} else if _, ok := operator.Variant(f.Variant); !ok {
+			t.Errorf("a candidate names the variant %s/%s that the catalog doesn't declare", f.Operator, f.Variant)
+		}
+		patched, err := patch.Apply(source, candidate.Key())
+		if err != nil {
+			t.Errorf("%s: %v", f.Operator, err)
+			continue
+		}
+		if err := typeCheck(t, imp, map[string][]byte{"p.go": patched.Result()}); err != nil {
+			t.Errorf("the patch %s/%s at line %d doesn't type-check: %v\n%s", f.Operator, f.Variant, f.Start.Line, err, patched.Diff("p/p.go"))
+		}
+		if replacesBinaryOperator(f) && !regroupsNothing(t, source, patched.Result()) {
+			t.Errorf("the patch %s/%s at line %d regroups its operands:\n%s", f.Operator, f.Variant, f.Start.Line, patched.Diff("p/p.go"))
+		}
+	}
+	if _, err := identity.NewSet(keys); err != nil {
+		t.Error(err)
+	}
+}
+
+func replacesBinaryOperator(f identity.Fields) bool {
+	switch f.Operator {
+	case "arithmetic", "bitwise", "logical", "boundary":
+		return true
+	case "negate-comparison":
+		return f.Variant == "eq-to-ne" || f.Variant == "ne-to-eq"
+	}
+	return false
+}
+
+func shape(t *testing.T, source []byte) []string {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), "p.go", source, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("the source doesn't parse: %v", err)
+	}
+	var nodes []string
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case nil, *ast.ParenExpr:
+		case *ast.BinaryExpr:
+			nodes = append(nodes, "binary "+n.Op.String())
+		case *ast.UnaryExpr:
+			nodes = append(nodes, "unary "+n.Op.String())
+		case *ast.Ident:
+			nodes = append(nodes, "identifier "+n.Name)
+		case *ast.BasicLit:
+			nodes = append(nodes, "literal "+n.Value)
+		default:
+			nodes = append(nodes, fmt.Sprintf("%T", n))
+		}
+		return true
+	})
+	return nodes
+}
+
+func regroupsNothing(t *testing.T, original, patched []byte) bool {
+	t.Helper()
+	before, after := shape(t, original), shape(t, patched)
+	if len(before) != len(after) {
+		return false
+	}
+	differences := 0
+	for i := range before {
+		if before[i] != after[i] {
+			differences++
+			if !strings.HasPrefix(before[i], "binary ") || !strings.HasPrefix(after[i], "binary ") {
+				return false
+			}
+		}
+	}
+	return differences == 1
 }
 
 func TestEverySkipReasonHasADistinctDescription(t *testing.T) {
@@ -720,7 +1229,66 @@ func TestEverySkipReasonHasADistinctDescription(t *testing.T) {
 		}
 		seen[s] = true
 	}
-	if len(seen) != 11 {
+	if len(seen) != 16 {
 		t.Errorf("SkipReasons() = %v", instrument.SkipReasons())
+	}
+}
+
+func TestDiscoveryDistinguishesConstantKeysAndMutableValues(t *testing.T) {
+	const src = `package p
+var keyed = []bool{3: true, 4: false}
+var assigned = [5]bool{1: false, 2: true}
+var keyedMap = map[bool]bool{true: false}
+var computed = map[int]bool{len([1]bool{true}): true, 2: false}
+func f(arg bool) map[bool]int { return map[bool]int{arg && true: 1, false: 2} }
+`
+	p := pkg(t, "go1.26", instrument.File{Path: "p/p.go", Source: []byte(src)})
+	d, err := instrument.Discover(p, everyOperator(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var flips, skipped []int
+	for _, candidate := range d.Candidates {
+		if f := candidate.Key().Fields(); f.Operator == "boolean" {
+			flips = append(flips, f.Start.Line)
+		}
+	}
+	for _, s := range d.Skips {
+		if s.Operator == catalog.Boolean && s.Reason == instrument.ConstantExpression {
+			skipped = append(skipped, s.Start.Line)
+		}
+	}
+	if !slices.Equal(flips, []int{2, 2, 3, 3, 4, 4, 5, 5, 6, 6}) || !slices.Equal(skipped, []int{5}) {
+		t.Errorf("flips %v, constant skips %v", flips, skipped)
+	}
+	checkCandidates(t, p.Importer, []byte(src), d)
+}
+
+func TestSkipsUseSourceOrderAndExactOperatorSpans(t *testing.T) {
+	const src = "package p\nconst test = 1 < 2\nfunc f(x int) int { return x * 0 }\n"
+	p := pkg(t, "go1.26", instrument.File{Path: "p/p.go", Source: []byte(src)})
+	d, err := instrument.Discover(p, everyOperator(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Skips) != 3 || d.Skips[0].Operator != catalog.Boundary || d.Skips[1].Operator != catalog.NegateComparison ||
+		d.Skips[2].Reason != instrument.DivisionByConstantZero {
+		t.Fatalf("unexpected skipped operators: %+v", d.Skips)
+	}
+	s := d.Skips[2]
+	if s.Start.Line != 3 || s.End.Line != 3 || s.End.Column != s.Start.Column+1 || strings.Split(src, "\n")[2][s.Start.Column-1] != '*' {
+		t.Errorf("incorrect span for rejected division: %+v", s)
+	}
+}
+
+func TestDiscoveryLeavesFallthroughAndGotoAlone(t *testing.T) {
+	const src = "package p\nfunc f(n int) { L: switch n { case 0: fallthrough; default: if n > 1 { goto L } } }\n"
+	p := pkg(t, "go1.26", instrument.File{Path: "p/p.go", Source: []byte(src)})
+	d, err := instrument.Discover(p, everyOperator(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := only(render(d), "loop-control"); len(got) != 0 {
+		t.Errorf("unexpected loop transfer: %v", got)
 	}
 }

@@ -2,6 +2,7 @@ package instrument
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -29,6 +30,9 @@ type Package struct {
 	GoVersion  string
 	Files      []File
 	Importer   types.Importer
+
+	TestFiles      []File
+	DirectoryFiles []string
 }
 
 type SkipReason int
@@ -45,6 +49,11 @@ const (
 	NoEffect
 	EndsFunction
 	DuplicateKey
+	BreaksTerminatingLoop
+	UnspellableType
+	RedeclaredPredeclared
+	RecoverInFunctionLiteral
+	UnkeepableOrder
 )
 
 const genericsVersion = "go1.21"
@@ -52,7 +61,8 @@ const genericsVersion = "go1.21"
 func SkipReasons() []SkipReason {
 	return []SkipReason{
 		GeneratedFile, OldLanguageVersion, ConstantExpression, DivisionByConstantZero, RemovesLastUse,
-		UnspellableZero, AlreadyZero, NoLoop, NoEffect, EndsFunction, DuplicateKey,
+		UnspellableZero, AlreadyZero, NoLoop, NoEffect, EndsFunction, DuplicateKey, BreaksTerminatingLoop,
+		UnspellableType, RedeclaredPredeclared, RecoverInFunctionLiteral, UnkeepableOrder,
 	}
 }
 
@@ -80,6 +90,16 @@ func (r SkipReason) String() string {
 		return "deletes the statement that ends a function with results"
 	case DuplicateKey:
 		return "duplicates a constant map key"
+	case BreaksTerminatingLoop:
+		return "breaks the loop that ends a function with results"
+	case UnspellableType:
+		return "needs a type that the schema can't spell at its site"
+	case RedeclaredPredeclared:
+		return "is in a package that redeclares a predeclared identifier that the guard needs"
+	case RecoverInFunctionLiteral:
+		return "calls recover where the guard wraps the code in a function literal, which would stop it"
+	case UnkeepableOrder:
+		return "would move an operand past a call or a panic where nothing around it can switch as a whole"
 	}
 	return fmt.Sprintf("SkipReason(%d)", int(r))
 }
@@ -93,11 +113,12 @@ type Skip struct {
 }
 
 type Candidate struct {
-	key      identity.Key
-	operator catalog.Operator
-	variant  int
-	file     int
-	start    int
+	sourceHash [sha256.Size]byte
+	key        identity.Key
+	operator   catalog.Operator
+	variant    int
+	file       int
+	start      int
 }
 
 func (c Candidate) Key() identity.Key {
@@ -118,43 +139,63 @@ func (e *TypeError) Error() string {
 	return fmt.Sprintf("the package doesn't type-check: %v", errors.Join(e.Errors...))
 }
 
-func Discover(p Package, selection catalog.Selection) (Discovery, error) {
-	fset := token.NewFileSet()
-	files := make([]*ast.File, len(p.Files))
-	for i, f := range p.Files {
-		parsed, err := parser.ParseFile(fset, f.Path, f.Source, parser.ParseComments|parser.SkipObjectResolution)
+type checked struct {
+	fset   *token.FileSet
+	files  []*ast.File
+	info   *types.Info
+	pkg    *types.Package
+	errors []error
+}
+
+func check(p Package, sources []File) (*checked, error) {
+	c := &checked{
+		fset: token.NewFileSet(),
+		info: &types.Info{
+			Types:        map[ast.Expr]types.TypeAndValue{},
+			Defs:         map[*ast.Ident]types.Object{},
+			Uses:         map[*ast.Ident]types.Object{},
+			Implicits:    map[ast.Node]types.Object{},
+			Selections:   map[*ast.SelectorExpr]*types.Selection{},
+			Scopes:       map[ast.Node]*types.Scope{},
+			Instances:    map[*ast.Ident]types.Instance{},
+			FileVersions: map[*ast.File]string{},
+		},
+	}
+	for _, f := range sources {
+		parsed, err := parser.ParseFile(c.fset, f.Path, f.Source, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
-			return Discovery{}, err
+			return nil, err
 		}
-		files[i] = parsed
+		c.files = append(c.files, parsed)
 	}
-	info := &types.Info{
-		Types:        map[ast.Expr]types.TypeAndValue{},
-		Defs:         map[*ast.Ident]types.Object{},
-		Uses:         map[*ast.Ident]types.Object{},
-		Implicits:    map[ast.Node]types.Object{},
-		Scopes:       map[ast.Node]*types.Scope{},
-		FileVersions: map[*ast.File]string{},
+	config := types.Config{Importer: p.Importer, GoVersion: p.GoVersion, Error: func(err error) { c.errors = append(c.errors, err) }}
+	c.pkg, _ = config.Check(p.ImportPath, c.fset, c.files, c.info)
+	return c, nil
+}
+
+func Discover(p Package, selection catalog.Selection) (Discovery, error) {
+	c, err := check(p, p.Files)
+	if err != nil {
+		return Discovery{}, err
 	}
-	var typeErrors []error
-	config := types.Config{Importer: p.Importer, GoVersion: p.GoVersion, Error: func(err error) { typeErrors = append(typeErrors, err) }}
-	checked, _ := config.Check(p.ImportPath, fset, files, info)
-	if len(typeErrors) > 0 {
-		return Discovery{}, &TypeError{Errors: typeErrors}
+	if len(c.errors) > 0 {
+		return Discovery{}, &TypeError{Errors: c.errors}
 	}
+	fset, files, info := c.fset, c.files, c.info
 	var d Discovery
 	var directiveErrors []error
 	for i, f := range files {
 		w := walker{
-			pkg:       p,
-			fset:      fset,
-			info:      info,
-			scope:     checked.Scope(),
-			selection: selection,
-			fileIndex: i,
-			file:      p.Files[i],
-			ast:       f,
-			discovery: &d,
+			pkg:        p,
+			fset:       fset,
+			info:       info,
+			typed:      c.pkg,
+			selection:  selection,
+			fileIndex:  i,
+			sourceHash: sha256.Sum256(p.Files[i].Source),
+			file:       p.Files[i],
+			ast:        f,
+			discovery:  &d,
 		}
 		if err := w.walkFile(); err != nil {
 			return Discovery{}, err
@@ -171,21 +212,22 @@ func Discover(p Package, selection catalog.Selection) (Discovery, error) {
 }
 
 type walker struct {
-	pkg       Package
-	fset      *token.FileSet
-	info      *types.Info
-	scope     *types.Scope
-	selection catalog.Selection
-	fileIndex int
-	file      File
-	ast       *ast.File
-	discovery *Discovery
-	stack     []ast.Node
-	reads     []read
-	readTotal map[types.Object]int
-	tails     map[ast.Stmt]bool
-	skips     []sortedSkip
-	err       error
+	pkg        Package
+	fset       *token.FileSet
+	info       *types.Info
+	typed      *types.Package
+	selection  catalog.Selection
+	fileIndex  int
+	sourceHash [sha256.Size]byte
+	file       File
+	ast        *ast.File
+	discovery  *Discovery
+	stack      []ast.Node
+	reads      []read
+	readTotal  map[types.Object]int
+	tails      map[ast.Stmt]bool
+	skips      []sortedSkip
+	err        error
 
 	directiveErrors []error
 }
@@ -260,6 +302,11 @@ func (w *walker) add(o catalog.Operator, variant string, start, end token.Pos, r
 	if original == replacement {
 		return
 	}
+	replacement = w.separated(start, end, replacement)
+	if w.unevaluated() {
+		w.skip(o, "", start, end, ConstantExpression)
+		return
+	}
 	key, err := identity.NewKey(identity.Fields{
 		Module:      w.pkg.Module,
 		File:        w.file.Path,
@@ -275,8 +322,56 @@ func (w *walker) add(o catalog.Operator, variant string, start, end token.Pos, r
 		return
 	}
 	w.discovery.Candidates = append(w.discovery.Candidates, Candidate{
-		key: key, operator: o, variant: variantIndex(o, variant), file: w.fileIndex, start: w.offset(start),
+		sourceHash: w.sourceHash,
+		key:        key, operator: o, variant: variantIndex(o, variant), file: w.fileIndex, start: w.offset(start),
 	})
+}
+
+func (w *walker) separated(start, end token.Pos, replacement string) string {
+	src := w.file.Source
+	before, after := w.offset(start), w.offset(end)
+	if replacement == "" {
+		if before > 0 && after < len(src) && joins(src[before-1], src[after]) {
+			return " "
+		}
+		return ""
+	}
+	if before > 0 && joins(src[before-1], replacement[0]) {
+		replacement = " " + replacement
+	}
+	if after < len(src) && joins(replacement[len(replacement)-1], src[after]) {
+		replacement += " "
+	}
+	return replacement
+}
+
+var operatorPrefixes = []string{
+	"+=", "++", "-=", "--", "*=", "/=", "//", "/*", "%=", "&=", "&&", "&^",
+	"|=", "||", "^=", "<<", "<=", "<-", ">>", ">=", "==", "!=", ":=", "..",
+}
+
+func joins(left, right byte) bool {
+	return identifierByte(left) && identifierByte(right) || slices.Contains(operatorPrefixes, string([]byte{left, right}))
+}
+
+func (w *walker) unevaluated() bool {
+	for _, n := range w.stack[:len(w.stack)-1] {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || !w.constant(call) {
+			continue
+		}
+		var name *ast.Ident
+		switch f := ast.Unparen(call.Fun).(type) {
+		case *ast.Ident:
+			name = f
+		case *ast.SelectorExpr:
+			name = f.Sel
+		}
+		if _, builtin := w.info.Uses[name].(*types.Builtin); name != nil && builtin {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *walker) skip(o catalog.Operator, variant string, start, end token.Pos, r SkipReason) {
@@ -293,9 +388,13 @@ func (w *walker) skip(o catalog.Operator, variant string, start, end token.Pos, 
 func (w *walker) visit(n ast.Node) {
 	switch n := n.(type) {
 	case *ast.BinaryExpr:
-		w.binary(n)
+		if w.info.Types[n].IsValue() {
+			w.binary(n)
+		}
 	case *ast.UnaryExpr:
-		w.unary(n)
+		if w.info.Types[n].IsValue() {
+			w.unary(n)
+		}
 	case *ast.Ident:
 		w.boolean(n)
 	case *ast.IfStmt:
@@ -373,7 +472,8 @@ func (w *walker) binary(e *ast.BinaryExpr) {
 		case b.variant == "mul-to-div" && integer(operand) && w.zero(e.Y):
 			w.skip(b.operator, b.variant, e.OpPos, opEnd, DivisionByConstantZero)
 		default:
-			w.add(b.operator, b.variant, e.OpPos, opEnd, b.replacement)
+			start, end, replacement := operatorPatch(e, w.stack[len(w.stack)-2], b.replacement, w.text)
+			w.add(b.operator, b.variant, start, end, replacement)
 		}
 	}
 	if ordered(operand) && slices.Contains([]token.Token{token.LSS, token.LEQ, token.GTR, token.GEQ}, e.Op) {
@@ -383,6 +483,54 @@ func (w *walker) binary(e *ast.BinaryExpr) {
 		}
 		w.add(catalog.NegateComparison, "negate-order", e.Pos(), e.End(), "!("+w.text(e.Pos(), e.End())+")")
 	}
+}
+
+func precedence(operator string) int {
+	for t := range token.TILDE + 1 {
+		if t.IsOperator() && t.String() == operator {
+			return t.Precedence()
+		}
+	}
+	return token.LowestPrec
+}
+
+func operatorPatch(e *ast.BinaryExpr, parent ast.Node, replacement string, text func(start, end token.Pos) string) (token.Pos, token.Pos, string) {
+	opEnd := e.OpPos + token.Pos(len(e.Op.String()))
+	p := precedence(replacement)
+	if p == e.Op.Precedence() {
+		return e.OpPos, opEnd, replacement
+	}
+	x, xBinary := e.X.(*ast.BinaryExpr)
+	y, yBinary := e.Y.(*ast.BinaryExpr)
+	wrapX, wrapY := xBinary && x.Op.Precedence() < p, yBinary && y.Op.Precedence() <= p
+	wrapAll := false
+	if b, ok := parent.(*ast.BinaryExpr); ok {
+		wrapAll = b.Y == e && p <= b.Op.Precedence() || b.X == e && p < b.Op.Precedence()
+	}
+	if !wrapX && !wrapY && !wrapAll {
+		return e.OpPos, opEnd, replacement
+	}
+	operand := func(x ast.Expr, wrap bool) string {
+		if wrap {
+			return "(" + text(x.Pos(), x.End()) + ")"
+		}
+		return text(x.Pos(), x.End())
+	}
+	start, end := e.OpPos, opEnd
+	var b strings.Builder
+	if wrapAll || wrapX {
+		start = e.Pos()
+		b.WriteString(operand(e.X, wrapX) + text(e.X.End(), e.OpPos))
+	}
+	b.WriteString(replacement)
+	if wrapAll || wrapY {
+		end = e.End()
+		b.WriteString(text(opEnd, e.Y.Pos()) + operand(e.Y, wrapY))
+	}
+	if wrapAll {
+		return start, end, "(" + b.String() + ")"
+	}
+	return start, end, b.String()
 }
 
 func (w *walker) zero(e ast.Expr) bool {
@@ -433,15 +581,26 @@ func (w *walker) boolean(id *ast.Ident) {
 		w.skip(catalog.Boolean, "", id.Pos(), id.End(), ConstantExpression)
 		return
 	}
-	if w.inConstantMapKey() {
+	opposite := "true"
+	if id.Name == "true" {
+		opposite = "false"
+	}
+	replacement := w.booleanLiteral(opposite, id.Pos())
+	if w.duplicatesMapKey(id, replacement) {
 		w.skip(catalog.Boolean, "", id.Pos(), id.End(), DuplicateKey)
 		return
 	}
-	if id.Name == "true" {
-		w.add(catalog.Boolean, "true-to-false", id.Pos(), id.End(), "false")
-		return
+	w.add(catalog.Boolean, id.Name+"-to-"+opposite, id.Pos(), id.End(), replacement)
+}
+
+func (w *walker) booleanLiteral(name string, at token.Pos) string {
+	if w.universal(name, at) {
+		return name
 	}
-	w.add(catalog.Boolean, "false-to-true", id.Pos(), id.End(), "true")
+	if name == "true" {
+		return "(0 == 0)"
+	}
+	return "(0 != 0)"
 }
 
 func (w *walker) inConstantContext() bool {
@@ -467,28 +626,39 @@ func (w *walker) inConstantContext() bool {
 	return false
 }
 
-func (w *walker) inConstantMapKey() bool {
+func (w *walker) duplicatesMapKey(id *ast.Ident, replacement string) bool {
 	for i := len(w.stack) - 2; i > 0; i-- {
 		pair, ok := w.stack[i].(*ast.KeyValueExpr)
 		if !ok || pair.Key != w.stack[i+1] {
 			continue
 		}
 		lit, ok := w.stack[i-1].(*ast.CompositeLit)
+		if !ok || len(lit.Elts) < 2 || w.info.Types[pair.Key].Value == nil {
+			return false
+		}
+		m, ok := w.info.TypeOf(lit).Underlying().(*types.Map)
 		if !ok {
 			return false
 		}
-		if _, isMap := w.info.Types[lit].Type.Underlying().(*types.Map); !isMap {
+		expr := w.text(pair.Key.Pos(), id.Pos()) + replacement + w.text(id.End(), pair.Key.End())
+		changed, err := types.Eval(w.fset, w.typed, pair.Key.Pos(), expr)
+		if err != nil || changed.Value == nil || changed.Value.Kind() != constant.Bool {
 			return false
 		}
-		keys := 0
+		_, param := types.Unalias(m.Key()).(*types.TypeParam)
+		dynamic := types.IsInterface(m.Key()) && !param
 		for _, element := range lit.Elts {
-			if kv, ok := element.(*ast.KeyValueExpr); ok {
-				if v := w.info.Types[kv.Key].Value; v != nil && v.Kind() == constant.Bool {
-					keys++
-				}
+			other, ok := element.(*ast.KeyValueExpr)
+			if !ok || other == pair {
+				continue
+			}
+			v := w.info.Types[other.Key]
+			if v.Value != nil && v.Value.Kind() == constant.Bool && constant.BoolVal(v.Value) == constant.BoolVal(changed.Value) &&
+				(!dynamic || types.Identical(types.Default(v.Type), types.Default(changed.Type))) {
+				return true
 			}
 		}
-		return keys > 1
+		return false
 	}
 	return false
 }
@@ -510,7 +680,7 @@ func (w *walker) condition(cond ast.Expr, negate string, constants []string) {
 			w.skip(catalog.BranchConstant, variant, cond.Pos(), cond.End(), RemovesLastUse)
 			continue
 		}
-		w.add(catalog.BranchConstant, variant, cond.Pos(), cond.End(), replacement)
+		w.add(catalog.BranchConstant, variant, cond.Pos(), cond.End(), w.booleanLiteral(replacement, cond.Pos()))
 	}
 }
 
@@ -627,8 +797,11 @@ func markTails(s ast.Stmt, tails map[ast.Stmt]bool) {
 	}
 	tails[s] = true
 	last := func(list []ast.Stmt) {
-		if len(list) > 0 {
-			markTails(list[len(list)-1], tails)
+		for i := len(list) - 1; i >= 0; i-- {
+			if _, empty := list[i].(*ast.EmptyStmt); !empty {
+				markTails(list[i], tails)
+				return
+			}
 		}
 	}
 	switch s := s.(type) {
@@ -723,7 +896,7 @@ func (w *walker) emptyValueLiteral(e ast.Expr) bool {
 }
 
 func (w *walker) resolves(name string, at token.Pos, want types.Object) bool {
-	scope := w.scope.Innermost(at)
+	scope := w.typed.Scope().Innermost(at)
 	if scope == nil {
 		return false
 	}
@@ -781,7 +954,12 @@ func (w *walker) zeroValue(expr ast.Expr, at token.Pos) (string, bool) {
 
 func (w *walker) branch(s *ast.BranchStmt) {
 	if s.Tok == token.CONTINUE {
-		w.add(catalog.LoopControl, "continue-to-break", s.TokPos, s.TokPos+token.Pos(len("continue")), "break")
+		end := s.TokPos + token.Pos(len("continue"))
+		if w.endsWithLoop(s) {
+			w.skip(catalog.LoopControl, "continue-to-break", s.TokPos, end, BreaksTerminatingLoop)
+			return
+		}
+		w.add(catalog.LoopControl, "continue-to-break", s.TokPos, end, "break")
 		return
 	}
 	if s.Tok != token.BREAK {
@@ -811,6 +989,33 @@ func (w *walker) continuable(s *ast.BranchStmt) bool {
 					return true
 				}
 				return false
+			}
+		}
+	}
+	return false
+}
+
+func (w *walker) endsWithLoop(s *ast.BranchStmt) bool {
+	label := ""
+	if s.Label != nil {
+		label = s.Label.Name
+	}
+	for i := len(w.stack) - 2; i >= 0; i-- {
+		switch n := w.stack[i].(type) {
+		case *ast.FuncLit, *ast.FuncDecl:
+			return false
+		case *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+			if label == "" {
+				return false
+			}
+		case *ast.ForStmt:
+			if label == "" {
+				return w.endsFunction(n)
+			}
+		case *ast.LabeledStmt:
+			if n.Label.Name == label {
+				loop, ok := n.Stmt.(*ast.ForStmt)
+				return ok && w.endsFunction(loop)
 			}
 		}
 	}
@@ -871,7 +1076,7 @@ func (w *walker) indexUses() {
 	locals := map[types.Object]bool{}
 	for id, obj := range w.info.Defs {
 		v, ok := obj.(*types.Var)
-		if ok && !v.IsField() && !params[obj] && v.Parent() != nil && v.Parent() != w.scope && w.inFile(id.Pos()) {
+		if ok && !v.IsField() && !params[obj] && v.Parent() != nil && v.Parent() != w.typed.Scope() && w.inFile(id.Pos()) {
 			locals[obj] = true
 		}
 	}
