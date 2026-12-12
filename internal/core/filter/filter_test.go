@@ -3,6 +3,7 @@ package filter_test
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -23,6 +24,7 @@ func TestGlobMatchesSegmentsAndAnyNumberOfThemForDoubleStar(t *testing.T) {
 		{"internal/**", []string{"internal", "internal/a.go", "internal/x/y.go"}, []string{"cmd/a.go", "internalx/a.go"}},
 		{"internal/**/gen.go", []string{"internal/gen.go", "internal/a/b/gen.go"}, []string{"internal/a/gen.go.bak", "gen.go"}},
 		{"*.go", []string{"a.go"}, []string{"x/a.go"}},
+		{"a*b*c", []string{"abc", "a0b1c"}, []string{"ac"}},
 		{"cmd/*/main.go", []string{"cmd/x/main.go"}, []string{"cmd/x/y/main.go", "cmd/main.go"}},
 		{"[ab].go", []string{"a.go", "b.go"}, []string{"c.go"}},
 		{"**", []string{"a.go", "x/y.go"}, nil},
@@ -30,6 +32,10 @@ func TestGlobMatchesSegmentsAndAnyNumberOfThemForDoubleStar(t *testing.T) {
 		{`\**.go`, []string{"*.go", "*x.go"}, []string{"x.go"}},
 		{`*\*.go`, []string{"*.go", "x*.go"}, []string{"x.go"}},
 		{`[*][*].go`, []string{"**.go"}, []string{"x.go"}},
+		{`prefix[**]suffix.go`, []string{"prefix*suffix.go"}, []string{"prefixxsuffix.go"}},
+		{`[\]**].go`, []string{"].go", "*.go"}, []string{"x.go"}},
+		{`*\**.go`, []string{"one*two.go", "*.go"}, []string{"one.go"}},
+		{`*[a\]]*.go`, []string{"a.go", "x]y.go"}, []string{"xy.go"}},
 	}
 	for _, c := range cases {
 		g, err := filter.ParseGlob(c.pattern)
@@ -49,6 +55,18 @@ func TestGlobMatchesSegmentsAndAnyNumberOfThemForDoubleStar(t *testing.T) {
 			if g.Match(f) {
 				t.Errorf("%q matches %q", c.pattern, f)
 			}
+		}
+	}
+}
+
+func TestGlobMatchesLongPathsWithRepeatedWildcards(t *testing.T) {
+	pattern, err := filter.ParseGlob(strings.Repeat("**/", 10) + "found.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range []string{"", strings.Repeat("dir/", 40)} {
+		if !pattern.Match(prefix+"found.go") || pattern.Match(prefix+"missing.go") {
+			t.Errorf("wildcards matched the wrong suffix for %q", prefix)
 		}
 	}
 }
@@ -212,12 +230,65 @@ func TestParseDiffCollectsTheChangedLinesOfTheNewTree(t *testing.T) {
 	}
 }
 
+func TestChangesIncludeWholeFilesWithoutMutatingThePreviousSelection(t *testing.T) {
+	var empty filter.Changes
+	one := empty.WithWholeFile("a.go")
+	both := one.WithWholeFile("b.go")
+	if empty.Touches("a.go", 1, 1) || one.Touches("b.go", 2, 2) ||
+		!both.Touches("a.go", 3, 3) || !both.Touches("b.go", 4, 4) {
+		t.Fatal("adding a whole file changed the original selection or lost a file")
+	}
+}
+
+func TestDiffCombinesFileSectionsAndAcceptsAnUnterminatedLastLine(t *testing.T) {
+	const header = "diff --git a/x b/x\n--- a/x\n+++ b/x\n"
+	c, err := filter.ParseDiff([]byte(header + "@@ -1 +1 @@\n-a\n+b\n" + header + "@@ -3 +3 @@\n-c\n+d"))
+	if err != nil || !slices.Equal(c.Lines("x"), []int{1, 3}) {
+		t.Errorf("repeated sections for x returned %v, %v", c.Lines("x"), err)
+	}
+}
+
+func TestDiffSkipsContextBetweenChangesInOneHunk(t *testing.T) {
+	const header = "diff --git a/x b/x\n--- a/x\n+++ b/x\n"
+	for _, context := range []string{" keep", " ", ""} {
+		diff := header + "@@ -1,3 +1,4 @@\n-a\n+A\n+B\n" + context + "\n-c\n+C\n@@ -9 +10 @@\n-d\n+D\n"
+		c, err := filter.ParseDiff([]byte(diff))
+		if err != nil || !slices.Equal(c.Lines("x"), []int{1, 2, 4, 10}) {
+			t.Errorf("context %q returned lines %v, %v", context, c.Lines("x"), err)
+		}
+	}
+}
+
+func TestDiffIncludesTheLargestRepresentableLine(t *testing.T) {
+	diff := fmt.Sprintf("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +%d,2 @@\n+a\n+b\n", math.MaxInt-1)
+	c, err := filter.ParseDiff([]byte(diff))
+	if err != nil || !slices.Equal(c.Lines("x"), []int{math.MaxInt - 1, math.MaxInt}) {
+		t.Errorf("last two lines returned %v, %v", c.Lines("x"), err)
+	}
+}
+
 func TestParseDiffRefusesACorruptDiff(t *testing.T) {
 	for _, diff := range []string{
+		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n+b\n-a\n",
+		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1 @@\n+b\n extra\n",
+		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-a\n extra\n",
+		"\n",
+		"diff --git a/x b/x\n--- a/x\n+++ /dev/null\n@@ -1 +1 @@\n-a\n+b\n",
+		"diff --git a/x b/x\n--- a/x\n@@ -1 +1 @@\n-a\n+b\n",
+		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +0 @@\n+b\n",
+		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n-extra\n+b\n",
+		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1 @@\n-a\n+b\n+extra\n-c\n",
+		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,999999999999999999999 +1 @@\n+b\n",
+		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +999999999999999999999 @@\n-a\n+b\n",
+		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1,999999999999999999999 @@\n-a\n",
+		fmt.Sprintf("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +%d,2 @@\n+a\n+b\n", math.MaxInt),
 		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n+only the new line\n",
 		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-a\n+b\n",
 		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ one @@\n",
 		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n+c\n",
+		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1 @@\n-a\n+b\n+extra\n",
+		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1 @@\n-a\n context\n+b\n",
+		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-a\n-extra\n+b\n",
 		"diff --git a/x b/x\n--- a/x\n+++ \"b/x\n@@ -1 +1 @@\n-a\n+b\n",
 		"@@ -1 +1 @@\n-a\n+b\n",
 		"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n+++ b/y\n@@ -3 +3 @@\n-c\n+d\n",
@@ -313,6 +384,9 @@ func TestIdentifierFilterAdmitsNamedMutantsAndReportsTheRest(t *testing.T) {
 	}
 	if got := ids.Unmatched([]identity.ID{{1}, {3}}); !slices.Equal(got, []identity.ID{{2}}) {
 		t.Errorf("Unmatched = %v", got)
+	}
+	if got := ids.Unmatched(nil); !slices.Equal(got, []identity.ID{{1}, {2}}) {
+		t.Errorf("unmatched names in first occurrence order = %v", got)
 	}
 	_, err = filter.ParseIDs([]string{"0100000000000000", "nope"})
 	var invalid *identity.ParseError

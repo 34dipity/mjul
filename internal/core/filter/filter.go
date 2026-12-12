@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
+	"math"
 	"path"
 	"regexp"
 	"slices"
@@ -95,24 +96,22 @@ func (g Glob) Match(file string) bool {
 }
 
 func matchSegments(pattern, file []string) bool {
-	for len(pattern) > 0 {
-		if pattern[0] == "**" {
-			for skip := 0; skip <= len(file); skip++ {
-				if matchSegments(pattern[1:], file[skip:]) {
-					return true
-				}
+	matched := make([]bool, len(file)+1)
+	matched[0] = true
+	for _, segment := range pattern {
+		if segment == "**" {
+			for i := range file {
+				matched[i+1] = matched[i+1] || matched[i]
 			}
-			return false
+		} else {
+			for i, name := range slices.Backward(file) {
+				ok, _ := path.Match(segment, name)
+				matched[i+1] = matched[i] && ok
+			}
+			matched[0] = false
 		}
-		if len(file) == 0 {
-			return false
-		}
-		if ok, err := path.Match(pattern[0], file[0]); err != nil || !ok {
-			return false
-		}
-		pattern, file = pattern[1:], file[1:]
 	}
-	return len(file) == 0
+	return matched[len(file)]
 }
 
 type Files struct {
@@ -163,7 +162,7 @@ func (f Files) Unmatched(files []string) []Glob {
 }
 
 type Changes struct {
-	lines map[string]map[int]bool
+	lines map[string]map[int]struct{}
 	whole map[string]bool
 }
 
@@ -215,6 +214,7 @@ type diffParser struct {
 	number         int
 	removedSeen    int
 	addedSeen      int
+	adding         bool
 }
 
 func (p *diffParser) fail(reason string) error {
@@ -228,13 +228,16 @@ func (p *diffParser) inHunk() bool {
 func (p *diffParser) line(text string) error {
 	if p.inHunk() {
 		switch {
-		case strings.HasPrefix(text, "-") && p.removedSeen < p.removed && p.addedSeen == 0:
+		case strings.HasPrefix(text, "-") && p.removedSeen < p.removed && !p.adding:
 			p.removedSeen++
 		case strings.HasPrefix(text, "+") && p.addedSeen < p.added:
-			if p.file != "" {
-				p.changes.lines[p.file][p.next+p.addedSeen] = true
-			}
+			p.changes.lines[p.file][p.next+p.addedSeen] = struct{}{}
 			p.addedSeen++
+			p.adding = true
+		case (text == "" || strings.HasPrefix(text, " ")) && p.removedSeen < p.removed && p.addedSeen < p.added:
+			p.removedSeen++
+			p.addedSeen++
+			p.adding = false
 		case strings.HasPrefix(text, `\ `):
 		default:
 			return p.fail("the hunk ends before its stated length")
@@ -256,7 +259,7 @@ func (p *diffParser) line(text string) error {
 		}
 		p.file = name
 		if name != "" && p.changes.lines[name] == nil {
-			p.changes.lines[name] = map[int]bool{}
+			p.changes.lines[name] = map[int]struct{}{}
 		}
 	case strings.HasPrefix(text, "@@"):
 		match := hunkHeader.FindStringSubmatch(text)
@@ -268,7 +271,11 @@ func (p *diffParser) line(text string) error {
 		if err != nil || p.removed < 0 || p.added < 0 {
 			return p.fail("the hunk header is malformed")
 		}
-		p.next, p.removedSeen, p.addedSeen, p.inHeaders = start, 0, 0, false
+		if p.added > 0 && (p.file == "" || start == 0 || p.added-1 > math.MaxInt-start) {
+			return p.fail("the added lines need a destination file and a valid line range")
+		}
+		p.next, p.removedSeen, p.addedSeen = start, 0, 0
+		p.inHeaders, p.adding = false, false
 	case strings.HasPrefix(text, "+"), strings.HasPrefix(text, "-") && !strings.HasPrefix(text, "--- "):
 		return p.fail("a hunk line exceeds the stated length")
 	}
@@ -276,7 +283,7 @@ func (p *diffParser) line(text string) error {
 }
 
 func ParseDiff(diff []byte) (Changes, error) {
-	p := diffParser{changes: Changes{lines: map[string]map[int]bool{}, whole: map[string]bool{}}}
+	p := diffParser{changes: Changes{lines: map[string]map[int]struct{}{}, whole: map[string]bool{}}}
 	for len(diff) > 0 {
 		p.number++
 		text := diff
