@@ -416,11 +416,10 @@ func TestNativeDestinationRequiresTheReportDirectoryAndName(t *testing.T) {
 
 func TestMergeThroughDirectoryAliasRetiresPreviousProjections(t *testing.T) {
 	dir := t.TempDir()
-	r := report.Report{SchemaVersion: 1, Shard: "1/1", Threshold: "0.00%", Outcome: "passed", Files: map[string]string{}, Selection: []string{}, Mutants: []report.Mutant{}}
-	if err := writeReports(dir, outputOptions{Formats: []string{"html"}}, r, io.Discard); err != nil {
+	target, err := reportDirectory(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	target := filepath.Join(dir, "mjul-report")
 	alias := filepath.Join(dir, "alias")
 	const privilegeNotHeld = syscall.Errno(1314)
 	if err := os.Symlink(target, alias); err != nil {
@@ -429,8 +428,16 @@ func TestMergeThroughDirectoryAliasRetiresPreviousProjections(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
+	output := filepath.Join(alias, "report.json")
+	if !nativeDestination(dir, output) {
+		t.Fatal("the first merge through the alias would bypass the publication lock")
+	}
+	r := report.Report{SchemaVersion: 1, Shard: "1/1", Threshold: "0.00%", Outcome: "passed", Files: map[string]string{}, Selection: []string{}, Mutants: []report.Mutant{}}
+	if err := writeReports(dir, outputOptions{Formats: []string{"html"}}, r, io.Discard); err != nil {
+		t.Fatal(err)
+	}
 	var diag bytes.Buffer
-	if code := Execute(t.Context(), dir, []string{"merge", "--output", filepath.Join(alias, "report.json"), nativeFile}, io.Discard, &diag); code != 0 {
+	if code := Execute(t.Context(), dir, []string{"merge", "--output", output, nativeFile}, io.Discard, &diag); code != 0 {
 		t.Fatalf("merge returned %d: %s", code, diag.String())
 	}
 	if _, err := os.Lstat(filepath.Join(target, "index.html")); !errors.Is(err, os.ErrNotExist) {
