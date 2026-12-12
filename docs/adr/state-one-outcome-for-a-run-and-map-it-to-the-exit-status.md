@@ -29,7 +29,7 @@ Status 1 for every failure is common, but then a job can't tell weak tests from 
 
 ## Consequences
 
-The command-line reference shows the table, generated from the code.
+The exit status reference page shows the table, generated from the code.
 
 ## Confirmation
 

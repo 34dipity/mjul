@@ -29,17 +29,9 @@ A verdict that the run can't support with an activation witness is `Inconclusive
 
 This section is implemented in `internal/core/verdict` and `internal/core/outcome`.
 
-The verdicts form a closed vocabulary.
-
-| Verdict | Meaning | Stryker status | Bucket |
-| --- | --- | --- | --- |
-| `Killed` | The witness exists, and a reaching test failed, the binary ended abnormally, or it exceeded its memory limit | `Killed` | detected |
-| `Timeout` | The run exceeded its limit, and a rerun with twice the limit did too | `Timeout` | detected |
-| `Survived` | The witness exists and every reaching test passed | `Survived` | undetected |
-| `NoCoverage` | No test reached the mutant in the baseline | `NoCoverage` | undetected |
-| `CompileError` | Type checking or compilation rejected the candidate | `CompileError` | invalid |
-| `Ignored` | A suppression directive or the configuration excluded the mutant | `Ignored` | excluded |
-| `Inconclusive` | A reached mutant left no witness, or a rerun contradicted the first run | `RuntimeError` with a reason | invalid |
+The verdicts form a closed vocabulary, which [the verdict reference](reference/verdicts.md) lists with their meanings, Stryker statuses, and buckets.
+An `Inconclusive` mutant carries its reason in the Stryker report.
+[The exit status reference](reference/exit-statuses.md) lists the outcome that each exit status names.
 
 Each Stryker status lands in the bucket that the Stryker metrics give it, which `calculateMetrics.ts` in the `mutation-testing-elements` repository defines.
 Those metrics count `RuntimeError` as invalid, so a crash with a witness is `Killed` with its cause recorded, and `RuntimeError` carries only `Inconclusive`.
@@ -120,6 +112,7 @@ The profile `default` holds the operators whose mutants a reasonable test suite 
 The profile `strong` adds assignment operators, call deletion, bitwise operators, and unary minus removal.
 The profile `all` adds constant branch conditions, assignment deletion, and swaps of `break` and `continue`.
 A selection starts from a profile, adds and removes named operators, and refuses an operator that it both adds and removes.
+[The operator reference](reference/operators.md) lists every operator and variant.
 
 A loop condition never becomes `true`, because each such mutant costs a full timeout and two reruns to show what the source already says.
 An ordered comparison negates as `!(a < b)` rather than `a >= b`, because the two differ when an operand is a floating-point NaN.

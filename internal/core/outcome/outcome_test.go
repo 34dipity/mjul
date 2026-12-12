@@ -1,6 +1,7 @@
 package outcome_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/P4suta/mjul/internal/core/outcome"
@@ -29,6 +30,20 @@ func TestEachOutcomeEndsWithItsOwnExitStatus(t *testing.T) {
 		if o != w.outcome || o.ExitStatus() != w.status || o.String() != w.name {
 			t.Errorf("outcome %d = %s with status %d, want %s with %d", i, o, o.ExitStatus(), w.name, w.status)
 		}
+	}
+}
+
+func TestEachOutcomeHasItsOwnOneLineDescription(t *testing.T) {
+	seen := map[string]bool{}
+	for _, o := range outcome.All() {
+		d := o.Description()
+		if d == "" || seen[d] || strings.ContainsAny(d, "\n`|") || strings.HasSuffix(d, ".") {
+			t.Errorf("%s has the description %q", o, d)
+		}
+		seen[d] = true
+	}
+	if d := outcome.Outcome(0).Description(); d != "" {
+		t.Errorf("an unknown outcome has the description %q", d)
 	}
 }
 

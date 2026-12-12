@@ -9,7 +9,7 @@ import (
 	"sync"
 )
 
-const usage = `usage: gates check | format | staged [path...] | commit-message <message file>`
+const usage = `usage: gates check | format | generate | staged [path...] | commit-message <message file>`
 
 const commitMessageGate = "commit-message"
 
@@ -20,6 +20,7 @@ const (
 	commandFormat
 	commandStaged
 	commandCommitMessage
+	commandGenerate
 )
 
 type command struct {
@@ -65,14 +66,11 @@ func parseCommand(args []string) (command, error) {
 	}
 	name, rest := args[0], args[1:]
 	switch name {
-	case "check", "format":
+	case "check", "format", "generate":
 		if len(rest) != 0 {
 			return command{}, fmt.Errorf("%s takes no argument", name)
 		}
-		if name == "check" {
-			return command{kind: commandCheck}, nil
-		}
-		return command{kind: commandFormat}, nil
+		return command{kind: map[string]commandKind{"check": commandCheck, "format": commandFormat, "generate": commandGenerate}[name]}, nil
 	case "staged":
 		if len(rest) == 0 {
 			return command{kind: commandStaged}, nil
@@ -110,6 +108,8 @@ func dispatch(args []string, c console) int {
 		return report(c, runSteps(env, planStaged(allGates(), existing(root, cmd.paths))))
 	case commandFormat:
 		return runFormat(env, c)
+	case commandGenerate:
+		return runGenerate(env, c)
 	case commandCommitMessage:
 		return runCommitMessage(cmd.paths[0], c)
 	}
