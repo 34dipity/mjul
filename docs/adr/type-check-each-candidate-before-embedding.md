@@ -12,7 +12,8 @@ Experiment 4 of the [architecture](../architecture.md) showed plausible rewrites
 ## Decision
 
 The instrumenter type-checks each rewritten package with `go/types`.
-Each error lies at a guard's site, so that candidate becomes `CompileError`, and the check repeats until no error remains.
+An error inside a guard's form makes that guard's candidates `CompileError`, and the check repeats until no error remains.
+An error outside every form refuses the package, because it means the instrumenter is wrong.
 A compiler error that the check missed drops its candidate by position before one rebuild.
 
 ## Alternatives
