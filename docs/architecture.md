@@ -61,8 +61,19 @@ The stable path keeps the compiler's action identifiers stable between runs, as 
 ### Discover
 
 Discovery loads the packages of the selected patterns with `golang.org/x/tools/go/packages`, with syntax and type information.
-The operator catalog walks each non-test Go file and yields candidates and skipped regions, each with a reason.
-A file that carries the generated-code header of the Go command, a file outside the main modules, and every `_test.go` file yield no candidate.
+`internal/instrument` type-checks the non-test files of each package through an importer port and walks them with that type information.
+It yields a candidate for each site of each selected operator, and the original and replacement text in the candidate's identity key form its textual patch.
+Every textual patch must build, so discovery skips a site with a stated reason when the patch or its guard would break the build.
+A guard would make a constant expression non-constant, so constant expressions stay unchanged.
+An integer division by a constant zero doesn't compile, and neither does the removal of the last use of a local variable or an import.
+A zero return must spell each zero value at the return's position, and a Boolean map key mustn't repeat another constant key.
+A `break` becomes `continue` only inside a loop, and a function with results keeps the `panic` that ends it.
+Discovery also skips a patch that would change nothing, such as a return of zero values that the function already returns.
+The deletion of an assignment to the blank identifier without an effect is the other such patch.
+
+A file that carries the generated-code header of the Go command, or whose language version is older than go1.21, yields one skip for the whole file.
+A file outside the main modules and every `_test.go` file yield no candidate.
+Positions ignore `//line` directives, so a key always names the bytes of the file on disk.
 
 ### Stage
 
