@@ -459,12 +459,19 @@ func TestMergeCannotReplaceAnAmbiguousNameWithoutDirectoryAccess(t *testing.T) {
 	} else if !errors.Is(err, os.ErrPermission) {
 		t.Fatal(err)
 	}
-	var diag bytes.Buffer
-	if code := Execute(t.Context(), dir, []string{"merge", "--output", output, nativeFile}, io.Discard, &diag); code != 5 || diag.Len() == 0 {
-		t.Errorf("merge returned %d with %q for an ambiguous output", code, diag.String())
+	unsearchable := filepath.Join(dir, "unsearchable")
+	if err := os.Mkdir(unsearchable, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if after, err := os.Stat(output); err != nil || !os.SameFile(before, after) {
-		t.Errorf("merge replaced an ambiguous output: %v", err)
+	for _, root := range []string{dir, unsearchable} {
+		var diag bytes.Buffer
+		args := []string{"merge", "--output", output, filepath.Join(dir, nativeFile)}
+		if code := Execute(t.Context(), root, args, io.Discard, &diag); code != 5 || diag.Len() == 0 {
+			t.Errorf("merge in %s returned %d with %q for an ambiguous output", root, code, diag.String())
+		}
+		if after, err := os.Stat(output); err != nil || !os.SameFile(before, after) {
+			t.Errorf("merge in %s replaced an ambiguous output: %v", root, err)
+		}
 	}
 }
 
