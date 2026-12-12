@@ -404,6 +404,8 @@ func TestMalformedHeadersAndHunksFailOnTheOffendingLine(t *testing.T) {
 	}{
 		{"+++ \"b/unfinished\n", 2},
 		{"+++ a/wrong-prefix.go\n", 2},
+		{header + "+added before a hunk\n", 3},
+		{header + "-removed before a hunk\n", 3},
 		{header + "@@ -1 +1 @@\n+added\n+extra\n", 5},
 		{header + "@@ -1 +1 @@\ninvalid\n", 4},
 		{header + "@@ -1,0 +2 @@\n context\n", 4},

@@ -748,6 +748,10 @@ func lit() func() int {
 }
 
 func pc() (pair, bool) { return pair{}, false }
+
+func label() string { return "name" }
+
+func blank() string { return "" }
 `,
 		operators: []string{"return-zero"},
 		want: []string{
@@ -757,7 +761,9 @@ func pc() (pair, bool) { return pair{}, false }
 			"13 return-zero/zero return []int{} -> return nil",
 			"16 return-zero/zero return func() int { return 1 } -> return nil",
 			"16 return-zero/zero return 1 -> return 0",
+			`21 return-zero/zero return "name" -> return ""`,
 			"19 return-zero skip: already returns zero values",
+			"23 return-zero skip: already returns zero values",
 		},
 	},
 	{
@@ -1222,7 +1228,24 @@ func regroupsNothing(t *testing.T, original, patched []byte) bool {
 	return differences == 1
 }
 
+func TestDiscoveryPreservesEveryTypeErrorAndItsLocation(t *testing.T) {
+	file := instrument.File{Path: "invalid.go", Source: []byte("package p\nvar a = missingA\nvar b = missingB\n")}
+	_, err := instrument.Discover(pkg(t, "go1.26", file), everyOperator(t))
+	var failure *instrument.TypeError
+	if !errors.As(err, &failure) || len(failure.Errors) != 2 {
+		t.Fatalf("discovery returned %v", err)
+	}
+	for _, want := range []string{"invalid.go:2:", "missingA", "invalid.go:3:", "missingB"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in %q", want, err)
+		}
+	}
+}
+
 func TestEverySkipReasonHasADistinctDescription(t *testing.T) {
+	if got := instrument.SkipReason(-1).String(); got != "SkipReason(-1)" {
+		t.Errorf("unknown reason: %q", got)
+	}
 	seen := map[string]bool{}
 	for _, r := range instrument.SkipReasons() {
 		s := r.String()
@@ -1245,6 +1268,7 @@ var computed = map[int]bool{len([1]bool{true}): true, 2: false}
 func f(arg bool) map[bool]int { return map[bool]int{arg && true: 1, false: 2} }
 var indexed = []int{len([1]bool{true}): 1}
 var numbered = [3]int{len([1]bool{false}): 2}
+var sized [len([1]map[bool]int{{true: 1, false: 2}})]int
 `
 	p := pkg(t, "go1.26", instrument.File{Path: "p/p.go", Source: []byte(src)})
 	d, err := instrument.Discover(p, everyOperator(t))
@@ -1262,7 +1286,7 @@ var numbered = [3]int{len([1]bool{false}): 2}
 			skipped = append(skipped, s.Start.Line)
 		}
 	}
-	if !slices.Equal(flips, []int{2, 2, 3, 3, 4, 4, 5, 5, 6, 6}) || !slices.Equal(skipped, []int{5, 7, 8}) {
+	if !slices.Equal(flips, []int{2, 2, 3, 3, 4, 4, 5, 5, 6, 6}) || !slices.Equal(skipped, []int{5, 7, 8, 9, 9}) {
 		t.Errorf("flips %v, constant skips %v", flips, skipped)
 	}
 	checkCandidates(t, p.Importer, []byte(src), d)
@@ -1391,6 +1415,7 @@ const _Ciconst_step = 2
 const _Cfconst_scale = 2.5
 const _Csconst_tag = "step"
 var _Cvar_current *_Ctype_number
+var _Cvar_row *struct{ Field _Ctype_number }
 var _Cfpvar_fp_inc *byte
 func _Cfunc_inc(_Ctype_number) _Ctype_number
 func _C2func_inc(_Ctype_number) (_Ctype_number, error)
@@ -1412,7 +1437,7 @@ var ordinary int
 		t.Fatal(err)
 	}
 	cgo := instrument.CgoBindings(compiled)
-	if !cgo.Complete() || len(cgo.Scope().Names()) != 10 {
+	if !cgo.Complete() || len(cgo.Scope().Names()) != 11 {
 		t.Fatalf("C declarations: %v", cgo.Scope().Names())
 	}
 	const source = `package p
@@ -1425,7 +1450,7 @@ var a, b = C.inc(single), C.inc(incremented)
 type item struct{ n int }
 func add(n int) int {
 	box := struct{ value item }{item{n}}
-	C.current = C.number(box.value.n)
+	C.current = C.number(box.value.n) + C.row.Field
 	left, right := C.inc(a), C.inc(b)
 	_ = C.inc(left)
 	_ = C.inc(right)

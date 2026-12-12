@@ -266,6 +266,9 @@ func TestNewKeyRefusesFieldsThatCannotNameAMutant(t *testing.T) {
 }
 
 func TestEveryProblemHasADistinctDescription(t *testing.T) {
+	if got := identity.Problem(-1).String(); got != "problem -1" {
+		t.Errorf("unknown problem: %q", got)
+	}
 	seen := map[string]identity.Problem{}
 	for _, p := range identity.Problems() {
 		s := p.String()

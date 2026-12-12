@@ -388,6 +388,18 @@ func TestConstraintsWithoutNumericTermsDoNotProveAnArithmeticProperty(t *testing
 	}
 }
 
+func TestOnlyTheLengthOfAnArrayTypeRequiresAConstant(t *testing.T) {
+	array := &ast.ArrayType{Len: ast.NewIdent("size"), Elt: ast.NewIdent("element")}
+	w := walker{stack: []ast.Node{array, array.Len}}
+	if !w.inConstantContext() {
+		t.Error("allowed a nonconstant array length")
+	}
+	w.stack[1] = array.Elt
+	if w.inConstantContext() {
+		t.Error("required a constant for the element type")
+	}
+}
+
 func TestIndexedKeysRequireConstantsOnlyForSlicesAndArrays(t *testing.T) {
 	key, value := ast.NewIdent("key"), ast.NewIdent("value")
 	entry := &ast.KeyValueExpr{Key: key, Value: value}
