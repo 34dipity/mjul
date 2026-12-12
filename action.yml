@@ -25,7 +25,7 @@ runs:
         trap 'rm -rf -- "${mjul_bin}"' EXIT
         GOWORK=off go -C "${GITHUB_ACTION_PATH}" build -o "${mjul_bin}/mjul" .
         cd -- "${MJUL_DIRECTORY}"
-        options=(--format github,stryker --min-score "${MJUL_MIN_SCORE}")
+        options=(--format "github,stryker" --min-score "${MJUL_MIN_SCORE}")
         if [[ -n "${MJUL_SINCE}" ]]; then
           options+=(--since "${MJUL_SINCE}")
         fi
