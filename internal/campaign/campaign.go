@@ -38,6 +38,7 @@ type Options struct {
 	Limit                               time.Duration
 	Memory                              uint64
 	NoCache, Resume, PackageTests       bool
+	Publish                             func(report.Report) error
 }
 
 type Failure struct {
@@ -117,6 +118,11 @@ func Measure(ctx context.Context, opts Options, list bool) (result report.Report
 		c.result.Interrupted = ctx.Err() != nil
 		if err := c.result.Conclude(); err != nil {
 			return result, err
+		}
+		if opts.Publish != nil {
+			if err := opts.Publish(c.result); err != nil {
+				return result, err
+			}
 		}
 	}
 	return c.result, nil

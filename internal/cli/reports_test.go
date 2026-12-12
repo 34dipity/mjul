@@ -102,7 +102,7 @@ func TestSavedCommandsSelectTheRequestedMutantAndPropagateWriteFailures(t *testi
 			t.Errorf("summary lost the output failure: %v", err)
 		}
 	}
-	if err := writeReports(dir, outputOptions{Compare: input}, r, writer); !errors.Is(err, io.ErrClosedPipe) {
+	if err := writeReports(dir, outputOptions{previous: &r}, r, writer); !errors.Is(err, io.ErrClosedPipe) {
 		t.Errorf("comparison lost the output failure: %v", err)
 	}
 	t.Setenv("GITHUB_STEP_SUMMARY", "")
@@ -315,5 +315,50 @@ func TestSavedCommandDiagnosticsStayOnTheSelectedStream(t *testing.T) {
 	}
 	if info, err := unexpected.Stat(); err != nil || info.Size() != 0 {
 		t.Errorf("flag parser also wrote to process stderr: %v, %v", info, err)
+	}
+}
+
+func TestReportPublicationRetiresOnlyPreviousProjections(t *testing.T) {
+	dir := t.TempDir()
+	r := report.Report{SchemaVersion: 1, Shard: "1/1", Threshold: "0.00%", Outcome: "passed", Files: map[string]string{}, Selection: []string{}, Mutants: []report.Mutant{}}
+	path, err := reportDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"notes.txt", "report.sarif"} {
+		if err := os.WriteFile(filepath.Join(path, name), []byte("private"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeReports(dir, outputOptions{Formats: []string{"html", "markdown"}}, r, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if code := Execute(t.Context(), dir, []string{"report", "--format", "stryker"}, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("adding a format exited %d", code)
+	}
+	for _, name := range []string{"index.html", "summary.md", "stryker.json"} {
+		if _, err := os.Stat(filepath.Join(path, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.Inputs = "second"
+	if err := writeReports(dir, outputOptions{Formats: []string{"stryker"}}, r, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"index.html", "summary.md"} {
+		if _, err := os.Lstat(filepath.Join(path, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("obsolete projection %q remains: %v", name, err)
+		}
+	}
+	for _, name := range []string{"notes.txt", "report.sarif"} {
+		if data, err := os.ReadFile(filepath.Join(path, name)); err != nil || string(data) != "private" {
+			t.Errorf("unrelated file %q changed: %q, %v", name, data, err)
+		}
+	}
+	if code := Execute(t.Context(), dir, []string{"merge", nativeFile}, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("publishing a merged report exited %d", code)
+	}
+	if _, err := os.Lstat(filepath.Join(path, "stryker.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("obsolete projection after merge: %v", err)
 	}
 }

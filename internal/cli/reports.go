@@ -85,12 +85,12 @@ func savedCommand(dir string, args []string, out io.Writer) (outcome.Outcome, er
 			return outcome.ToolFailure, err
 		}
 		file := absolute(dir, output)
-		if output == nativeFile {
-			if _, err := reportDirectory(dir); err != nil {
-				return outcome.ToolFailure, err
-			}
+		if file == absolute(dir, nativeFile) {
+			err = publishReports(dir, map[string][]byte{formatFiles["native"]: data}, false)
+		} else {
+			err = storage.Write(file, data, 0o644)
 		}
-		if err := storage.Write(file, data, 0o644); err != nil {
+		if err != nil {
 			return outcome.ToolFailure, err
 		}
 		if _, err := fmt.Fprintf(out, "Merged %d mutants into %s\n", len(merged.Mutants), output); err != nil {
@@ -109,6 +109,10 @@ func savedCommand(dir string, args []string, out io.Writer) (outcome.Outcome, er
 		return outcome.ToolFailure, err
 	}
 	if command == "report" {
+		if err := opts.loadComparison(dir); err != nil {
+			return outcome.ToolFailure, err
+		}
+		opts.extend = true
 		if err := writeReports(dir, opts, r, out); err != nil {
 			return outcome.ToolFailure, err
 		}
@@ -145,8 +149,13 @@ func reportDirectory(dir string) (string, error) {
 	if !info.IsDir() {
 		return "", fmt.Errorf("report path is not a directory: %s", path)
 	}
-	if err := storage.Write(filepath.Join(path, ".gitignore"), []byte("*\n"), 0o644); err != nil {
+	ignore := filepath.Join(path, ".gitignore")
+	if exists, err := regularReportFile(ignore); err != nil {
 		return "", err
+	} else if !exists {
+		if err := storage.Write(ignore, []byte("*\n"), 0o644); err != nil {
+			return "", err
+		}
 	}
 	return path, nil
 }
@@ -162,13 +171,21 @@ func (o outputOptions) validate() error {
 	return nil
 }
 
+func (o *outputOptions) loadComparison(dir string) error {
+	if o.Compare == "" {
+		return nil
+	}
+	r, err := readReport(dir, o.Compare)
+	if err != nil {
+		return err
+	}
+	o.previous = &r
+	return nil
+}
+
 func writeReports(dir string, opts outputOptions, r report.Report, out io.Writer) error {
-	if opts.Compare != "" {
-		previous, err := readReport(dir, opts.Compare)
-		if err != nil {
-			return err
-		}
-		if err := compare(out, previous, r); err != nil {
+	if opts.previous != nil {
+		if err := compare(out, *opts.previous, r); err != nil {
 			return err
 		}
 	}
@@ -189,19 +206,7 @@ func writeReports(dir string, opts outputOptions, r report.Report, out io.Writer
 		}
 		files[formatFiles[format]] = data
 	}
-	path, err := reportDirectory(dir)
-	if err != nil {
-		return err
-	}
-	for _, name := range slices.Sorted(maps.Keys(files)) {
-		if name == "report.json" {
-			continue
-		}
-		if err := storage.Write(filepath.Join(path, name), files[name], 0o644); err != nil {
-			return err
-		}
-	}
-	if err := storage.Write(filepath.Join(path, "report.json"), files["report.json"], 0o644); err != nil {
+	if err := publishReports(dir, files, opts.extend); err != nil {
 		return err
 	}
 	if annotations != nil {

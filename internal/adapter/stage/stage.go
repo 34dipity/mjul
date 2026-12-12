@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/P4suta/mjul/internal/adapter/storage"
 	"github.com/P4suta/mjul/internal/core/cache"
 )
 
@@ -48,12 +49,9 @@ func Open(dir, goWork, copyRoot, cache string) (*Stage, error) {
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		return nil, err
 	}
-	lock, err := os.OpenFile(filepath.Join(work, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := storage.Lock(filepath.Join(work, "lock"))
 	if err != nil {
 		return nil, err
-	}
-	if err := tryLock(lock); err != nil {
-		return nil, errors.Join(fmt.Errorf("lock %s: %w", work, err), lock.Close())
 	}
 	s := &Stage{Tree: filepath.Join(work, "tree"), WorkDir: work, lock: lock}
 	if err := s.prepare(l); err != nil {

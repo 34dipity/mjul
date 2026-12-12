@@ -5,6 +5,9 @@ Run `mjul run` in the module or workspace to measure.
 The terminal lists surviving mutations first, with the patch, source location, tests that reached the change, and a command to repeat the measurement.
 The command uses POSIX shell quoting, and the native report stores the argument list in `reproduce`.
 mjul writes the native report and the Stryker report to `mjul-report/`.
+A run or a merge to the default destination replaces the previous report set.
+Use `mjul report` to add formats to the current report.
+Save a separate copy before starting another run if you need the earlier results.
 
 ```sh
 mjul list

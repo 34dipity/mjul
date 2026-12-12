@@ -21,6 +21,7 @@ import (
 	"github.com/P4suta/mjul/internal/campaign"
 	"github.com/P4suta/mjul/internal/core/catalog"
 	"github.com/P4suta/mjul/internal/core/filter"
+	"github.com/P4suta/mjul/internal/core/report"
 	"github.com/P4suta/mjul/internal/core/shard"
 	"github.com/P4suta/mjul/internal/core/suppress"
 	"github.com/P4suta/mjul/internal/core/verdict"
@@ -50,8 +51,10 @@ type settings struct {
 }
 
 type outputOptions struct {
-	Formats []string
-	Compare string
+	Formats  []string
+	Compare  string
+	previous *report.Report
+	extend   bool
 }
 
 func listFlag(f *flag.FlagSet, name string, values *[]string, usage string) {

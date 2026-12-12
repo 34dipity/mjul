@@ -84,6 +84,17 @@ func execute(ctx context.Context, dir string, args []string, stdout io.Writer) (
 			return outcome.UsageError, err
 		}
 		list := args[0] == "list"
+		if !list {
+			if err := output.loadComparison(dir); err != nil {
+				return outcome.ToolFailure, err
+			}
+			opts.Publish = func(r report.Report) error {
+				if err := printSummary(stdout, r); err != nil {
+					return err
+				}
+				return writeReports(dir, output, r, stdout)
+			}
+		}
 		r, err := campaign.Measure(ctx, opts, list)
 		if err != nil {
 			return outcome.ToolFailure, err
@@ -100,12 +111,6 @@ func execute(ctx context.Context, dir string, args []string, stdout io.Writer) (
 				}
 			}
 			return outcome.Passed, nil
-		}
-		if err := printSummary(stdout, r); err != nil {
-			return outcome.ToolFailure, err
-		}
-		if err := writeReports(dir, output, r, stdout); err != nil {
-			return outcome.ToolFailure, err
 		}
 		for _, o := range outcome.All() {
 			if o.String() == r.Outcome {

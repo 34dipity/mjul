@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/P4suta/mjul/internal/adapter/stage"
 	"github.com/P4suta/mjul/internal/cli"
 	"github.com/P4suta/mjul/internal/core/identity"
 	"github.com/P4suta/mjul/internal/core/report"
@@ -97,6 +98,73 @@ func TestListPrintsSelectedPatchesAndHonorsCancellation(t *testing.T) {
 	cancel()
 	if code := cli.Execute(ctx, dir, args, &out, &diagnostic); code != 4 || diagnostic.Len() == 0 {
 		t.Errorf("interrupted list exited %d, diagnostics %q", code, diagnostic.String())
+	}
+}
+
+type inspectSummary func([]byte) (int, error)
+
+func (inspect inspectSummary) Write(data []byte) (int, error) {
+	return inspect(data)
+}
+
+func TestRunValidatesComparisonBeforeStartingAndLocksThroughPublication(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("GOWORK", "off")
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.org/locked\ngo 1.26\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "f.go"), []byte("package locked\nconst N = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	comparison := filepath.Join(root, "previous.json")
+	args := []string{"run", "--compare", comparison, "--workers=1", "--no-cache"}
+	for _, invalid := range []string{"", "{}"} {
+		if invalid != "" {
+			if err := os.WriteFile(comparison, []byte(invalid), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var out, diag bytes.Buffer
+		if code := cli.Execute(t.Context(), root, args, &out, &diag); code != 5 || diag.Len() == 0 || out.Len() != 0 {
+			t.Errorf("invalid comparison returned %d with output %q and diagnostic %q", code, out.String(), diag.String())
+		}
+	}
+	const empty = `{"schemaVersion":1,"files":{},"mutants":[],"selection":[],"shard":"1/1","threshold":"0.00%","outcome":"passed","skips":[]}`
+	if err := os.WriteFile(comparison, []byte(empty), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checked := false
+	writer := inspectSummary(func(data []byte) (int, error) {
+		if !checked {
+			checked = true
+			if err := os.Remove(comparison); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if s, err := stage.Open(root, "off", "", cache); err == nil {
+			t.Error("another run acquired the project lock before publication")
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+		} else if !strings.Contains(err.Error(), "lock ") {
+			t.Errorf("failed to check the project lock: %v", err)
+		}
+		return len(data), nil
+	})
+	var diag bytes.Buffer
+	if code := cli.Execute(t.Context(), root, args, writer, &diag); code != 0 || !checked {
+		t.Errorf("comparison read again or missing output: %d, %s", code, &diag)
+	}
+	s, err := stage.Open(root, "off", "", cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
