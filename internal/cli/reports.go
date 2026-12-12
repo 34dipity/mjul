@@ -98,14 +98,17 @@ func savedCommand(dir string, args []string, out io.Writer) (outcome.Outcome, er
 		}
 		return outcome.Passed, nil
 	}
+	if command == "report" && f.NArg() != 0 {
+		return outcome.UsageError, errors.New("report takes options only")
+	}
+	if command != "report" && f.NArg() != 1 {
+		return outcome.UsageError, fmt.Errorf("usage: mjul %s <mutant-id>", command)
+	}
 	r, err := readReport(dir, path)
 	if err != nil {
 		return outcome.ToolFailure, err
 	}
 	if command == "report" {
-		if f.NArg() != 0 {
-			return outcome.UsageError, errors.New("report takes options only")
-		}
 		if err := writeReports(dir, opts, r, out); err != nil {
 			return outcome.ToolFailure, err
 		}
@@ -113,9 +116,6 @@ func savedCommand(dir string, args []string, out io.Writer) (outcome.Outcome, er
 			return outcome.ToolFailure, err
 		}
 		return outcome.Passed, nil
-	}
-	if f.NArg() != 1 {
-		return outcome.UsageError, fmt.Errorf("usage: mjul %s <mutant-id>", command)
 	}
 	for _, m := range r.Mutants {
 		if m.ID != f.Arg(0) {

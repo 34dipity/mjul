@@ -276,6 +276,17 @@ func TestCommandsReadOneNativeReport(t *testing.T) {
 			t.Errorf("%v: %d, %s, %s", tc.args, code, out.String(), diagnostics.String())
 		}
 	}
+	merged, err := os.ReadFile(filepath.Join(dir, "merged.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved report.Report
+	if err := json.Unmarshal(merged, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := saved.Validate(); err != nil || len(saved.Mutants) != 1 || saved.Mutants[0].ID != m.ID {
+		t.Fatalf("wrong custom merge output: %v, %v", saved.Selection, err)
+	}
 	text, err := os.ReadFile(summary)
 	if err != nil || !strings.HasPrefix(string(text), "Earlier step\n") || strings.Count(string(text), "| NoCoverage | 1 |") != 1 {
 		t.Errorf("GitHub job summary = %q, %v", text, err)

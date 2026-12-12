@@ -120,7 +120,10 @@ func TestOptionsRejectEachInvalidValue(t *testing.T) {
 
 func TestReproductionKeepsTheTestEnvironmentAndMeasuresAgain(t *testing.T) {
 	dir := t.TempDir()
-	input := []string{"--memory", "7MiB", "--timeout", "12s", "--copy-root", "../data", "--test-selection", "package", "--workers", "1", "./pkg", "--", "-test.count=4"}
+	if err := os.WriteFile(filepath.Join(dir, "mjul.toml"), []byte("include = ['root/**']\nexclude = ['pkg/**']\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	input := []string{"--include", "pkg/**,extra/**", "--include", "cmd/**", "--exclude", "pkg/gen/**,extra/gen/**", "--exclude", "cmd/gen/**", "--memory", "7MiB", "--timeout", "12s", "--copy-root", "../data", "--test-selection", "package", "--workers", "1", "./pkg", "--", "-test.count=4"}
 	original, _, err := options(t.Context(), dir, input)
 	if err != nil {
 		t.Fatal(err)
@@ -128,6 +131,11 @@ func TestReproductionKeepsTheTestEnvironmentAndMeasuresAgain(t *testing.T) {
 	rerun, _, err := options(t.Context(), dir, append([]string{"--mutant", "0123456789abcdef"}, original.Reproduce...))
 	if err != nil {
 		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{"pkg/p.go": true, "extra/p.go": true, "cmd/p.go": true, "root/p.go": false, "pkg/gen/p.go": false, "extra/gen/p.go": false, "cmd/gen/p.go": false} {
+		if original.Files.Admits(path) != want || rerun.Files.Admits(path) != want {
+			t.Errorf("reproduction changed the selection of %s: %q", path, original.Reproduce)
+		}
 	}
 	if rerun.Limit != original.Limit || rerun.Memory != original.Memory || rerun.CopyRoot != original.CopyRoot || rerun.PackageTests != original.PackageTests || rerun.Workers != original.Workers ||
 		!slices.Equal(rerun.Patterns, original.Patterns) || !slices.Equal(rerun.TestArgs, original.TestArgs) || !rerun.NoCache || rerun.Resume {
@@ -178,6 +186,8 @@ func TestSinceUsesRelativeChangedLinesAndUntrackedFiles(t *testing.T) {
 	}
 	git("init", "--quiet")
 	git("config", "diff.noprefix", "true")
+	git("config", "diff.digest.textconv", "git hash-object")
+	write(".gitattributes", "*.go diff=digest\n")
 	write("pkg/name.go", "package p\nvar a = 1\nvar b = 2\n")
 	write(".gitignore", "ignored.go\n")
 	git("add", ".")

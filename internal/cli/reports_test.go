@@ -194,6 +194,11 @@ func TestSavedCommandsRequireOneCompleteNativeReport(t *testing.T) {
 		args []string
 		code int
 	}{
+		{[]string{"show"}, 2},
+		{[]string{"explain", "a", "b"}, 2},
+		{[]string{"report", "extra"}, 2},
+		{[]string{"show", "a"}, 5},
+		{[]string{"explain", "a"}, 5},
 		{[]string{"merge", "saved.json"}, 0},
 		{[]string{"merge", "absent.json"}, 5},
 		{[]string{"report", "--input", "saved.json", "--format=pdf"}, 2},

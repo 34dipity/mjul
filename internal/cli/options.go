@@ -211,6 +211,10 @@ func options(ctx context.Context, dir string, args []string) (o campaign.Options
 	o.Reproduce = []string{"--profile", cfg.Profile, "--shard", "1/1", "--no-cache", "--resume=false"}
 	f.Visit(func(option *flag.Flag) {
 		switch option.Name {
+		case "include":
+			o.Reproduce = append(o.Reproduce, "--include", strings.Join(cfg.Include, ","))
+		case "exclude":
+			o.Reproduce = append(o.Reproduce, "--exclude", strings.Join(cfg.Exclude, ","))
 		case "copy-root", "memory", "test-selection", "timeout", "workers":
 			o.Reproduce = append(o.Reproduce, "--"+option.Name, option.Value.String())
 		}
@@ -259,7 +263,7 @@ func changes(ctx context.Context, dir, rev string) (filter.Changes, error) {
 	if err != nil {
 		return filter.Changes{}, err
 	}
-	diff, err := git("-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--unified=0", strings.TrimSpace(string(hash)), "--", ".")
+	diff, err := git("-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--unified=0", strings.TrimSpace(string(hash)), "--", ".")
 	if err != nil {
 		return filter.Changes{}, err
 	}
