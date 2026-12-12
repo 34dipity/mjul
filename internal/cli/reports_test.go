@@ -378,39 +378,93 @@ func TestNativeDestinationRequiresTheReportDirectoryAndName(t *testing.T) {
 		t.Fatal(err)
 	}
 	native := filepath.Join(path, "report.json")
+	folded := filepath.Join(path, "REPORT.JSON")
+	if err := os.Mkdir(folded, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nativeDestination(dir, folded); err == nil {
+		t.Fatal("accepted a directory in place of the report")
+	}
+	if err := os.Remove(folded); err != nil {
+		t.Fatal(err)
+	}
 	other := filepath.Join(dir, "report.json")
 	for _, file := range []string{native, other} {
 		if err := os.WriteFile(file, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if !sameEntryIgnoringCase(native, native) {
-		t.Fatal("the report has only one directory entry")
+	if single, err := sameEntryIgnoringCase(native, native); err != nil || !single {
+		t.Fatalf("the report has only one directory entry: %v", err)
 	}
-	folded := filepath.Join(path, "REPORT.JSON")
 	_, err = os.Lstat(folded)
 	caseInsensitive := err == nil
 	if errors.Is(err, os.ErrNotExist) {
-		if nativeDestination(dir, folded) || sameEntryIgnoringCase(native, folded) {
-			t.Fatal("missing, differently named file matched the native report")
+		if got, err := nativeDestination(dir, folded); err != nil || got {
+			t.Fatalf("missing, differently named file matched the native report: %v", err)
+		}
+		if got, err := sameEntryIgnoringCase(native, folded); err != nil || got {
+			t.Fatalf("a missing report matched a directory entry: %v", err)
 		}
 		if err := os.Link(native, folded); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if nativeDestination(t.TempDir(), native) {
-		t.Fatal("missing report directory matched another directory")
+	if got, err := nativeDestination(t.TempDir(), native); err != nil || got {
+		t.Fatalf("missing report directory matched another directory: %v", err)
+	}
+	if _, err := nativeDestination(dir, filepath.Join(dir, "absent", "report.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing output directory returned %v", err)
 	}
 	for file, want := range map[string]bool{
 		native:                               true,
 		folded:                               caseInsensitive,
 		other:                                false,
 		filepath.Join(path, "separate.json"): false,
-		filepath.Join(dir, "absent", "report.json"): false,
 	} {
-		if got := nativeDestination(dir, file); got != want {
-			t.Errorf("nativeDestination(%q) = %v, want %v", file, got, want)
+		if got, err := nativeDestination(dir, file); err != nil || got != want {
+			t.Errorf("nativeDestination(%q) = %v, %v, want %v", file, got, err, want)
 		}
+	}
+}
+
+func TestMergeCannotReplaceAnAmbiguousNameWithoutDirectoryAccess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows directory permissions do not enforce Unix read bits")
+	}
+	dir := t.TempDir()
+	r := report.Report{SchemaVersion: 1, Shard: "1/1", Threshold: "0.00%", Outcome: "passed", Files: map[string]string{}, Selection: []string{}, Mutants: []report.Mutant{}}
+	if err := writeReports(dir, outputOptions{}, r, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "mjul-report")
+	output := filepath.Join(path, "REPORT.JSON")
+	if err := os.Link(filepath.Join(dir, nativeFile), output); err != nil && !errors.Is(err, os.ErrExist) {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(path, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := os.ReadDir(path); err == nil {
+		t.Skip("the test process can list a directory without read permission")
+	} else if !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
+	var diag bytes.Buffer
+	if code := Execute(t.Context(), dir, []string{"merge", "--output", output, nativeFile}, io.Discard, &diag); code != 5 || diag.Len() == 0 {
+		t.Errorf("merge returned %d with %q for an ambiguous output", code, diag.String())
+	}
+	if after, err := os.Stat(output); err != nil || !os.SameFile(before, after) {
+		t.Errorf("merge replaced an ambiguous output: %v", err)
 	}
 }
 
@@ -429,8 +483,8 @@ func TestMergeThroughDirectoryAliasRetiresPreviousProjections(t *testing.T) {
 		t.Fatal(err)
 	}
 	output := filepath.Join(alias, "report.json")
-	if !nativeDestination(dir, output) {
-		t.Fatal("the first merge through the alias would bypass the publication lock")
+	if got, err := nativeDestination(dir, output); err != nil || !got {
+		t.Fatalf("the first merge through the alias would bypass the publication lock: %v", err)
 	}
 	r := report.Report{SchemaVersion: 1, Shard: "1/1", Threshold: "0.00%", Outcome: "passed", Files: map[string]string{}, Selection: []string{}, Mutants: []report.Mutant{}}
 	if err := writeReports(dir, outputOptions{Formats: []string{"html"}}, r, io.Discard); err != nil {

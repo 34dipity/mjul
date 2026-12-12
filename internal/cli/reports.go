@@ -27,36 +27,41 @@ func absolute(dir, name string) string {
 	return filepath.Join(dir, filepath.FromSlash(name))
 }
 
-func nativeDestination(dir, file string) bool {
+func nativeDestination(dir, file string) (bool, error) {
 	native := absolute(dir, nativeFile)
 	if file == native {
-		return true
+		return true, nil
 	}
 	name, want := filepath.Base(file), filepath.Base(native)
 	if !strings.EqualFold(name, want) {
-		return false
+		return false, nil
 	}
 	parent, err := os.Stat(filepath.Dir(file))
 	if err != nil {
-		return false
+		return false, err
 	}
 	target, err := os.Stat(filepath.Dir(native))
-	if err != nil || !os.SameFile(parent, target) {
-		return false
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
 	}
-	return name == want || sameEntryIgnoringCase(file, native)
+	if err != nil || !os.SameFile(parent, target) {
+		return false, err
+	}
+	if name == want {
+		return true, nil
+	}
+	return sameEntryIgnoringCase(file, native)
 }
 
-func sameEntryIgnoringCase(file, native string) bool {
-	if _, err := os.Lstat(file); err != nil {
-		return false
-	}
-	if _, err := os.Lstat(native); err != nil {
-		return false
+func sameEntryIgnoringCase(file, native string) (bool, error) {
+	for _, path := range []string{file, native} {
+		if exists, err := regularReportFile(path); err != nil || !exists {
+			return false, err
+		}
 	}
 	entries, err := os.ReadDir(filepath.Dir(native))
 	if err != nil {
-		return false
+		return false, err
 	}
 	matches := 0
 	for _, entry := range entries {
@@ -64,7 +69,7 @@ func sameEntryIgnoringCase(file, native string) bool {
 			matches++
 		}
 	}
-	return matches == 1
+	return matches == 1, nil
 }
 
 func readReport(dir, path string) (report.Report, error) {
@@ -125,7 +130,11 @@ func savedCommand(dir string, args []string, out io.Writer) (outcome.Outcome, er
 			return outcome.ToolFailure, err
 		}
 		file := absolute(dir, output)
-		if nativeDestination(dir, file) {
+		managed, err := nativeDestination(dir, file)
+		if err != nil {
+			return outcome.ToolFailure, err
+		}
+		if managed {
 			err = publishReports(dir, map[string][]byte{formatFiles["native"]: data}, false)
 		} else {
 			err = storage.Write(file, data, 0o644)
