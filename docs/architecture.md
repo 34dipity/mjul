@@ -112,6 +112,18 @@ A baseline run left one file for each of the 11 guards, and each run with an act
 A test whose 64 goroutines evaluated the same guards at once left exactly one file per guard and no error.
 A guard in a package-level variable's initializer ran in every test process, so every test reaches it.
 
+### Operator catalog
+
+The catalog in `internal/core/catalog` is the one table of operators, and the instrumenter, the configuration, the suppressions, and the reference pages read it.
+Each operator has a name, a description, the profile that first enables it, and its variants with an illustration of the text before and after.
+The profile `default` holds the operators whose mutants a reasonable test suite should kill: arithmetic, boundary, negated comparisons and conditions, connectives, Boolean constants, increments, and zero returns.
+The profile `strong` adds assignment operators, call deletion, bitwise operators, and unary minus removal.
+The profile `all` adds constant branch conditions, assignment deletion, and swaps of `break` and `continue`.
+A selection starts from a profile, adds and removes named operators, and refuses an operator that it both adds and removes.
+
+A loop condition never becomes `true`, because each such mutant costs a full timeout and two reruns to show what the source already says.
+An ordered comparison negates as `!(a < b)` rather than `a >= b`, because the two differ when an operand is a floating-point NaN.
+
 ### Schemata forms
 
 A switch evaluates each operand exactly once and in the order that the source does.
