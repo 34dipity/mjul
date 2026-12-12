@@ -33,54 +33,58 @@ func directory(proxy string, m module.Version) (string, error) {
 	return dir, os.MkdirAll(dir, 0o755)
 }
 
-func writeModule(proxy, version string) error {
+func writeModule(proxy, version string) (string, error) {
 	mod, err := os.ReadFile("go.mod")
 	if err != nil {
-		return err
+		return "", err
 	}
 	m := module.Version{Path: modfile.ModulePath(mod), Version: version}
 	if err := module.Check(m.Path, m.Version); err != nil {
-		return err
+		return "", err
 	}
 	names, err := exec.Command("git", "ls-files", "--cached", "--others", "--exclude-standard", "-z").Output()
 	if err != nil {
-		return err
+		return "", err
 	}
 	var files []modzip.File
 	for name := range strings.SplitSeq(strings.TrimSuffix(string(names), "\x00"), "\x00") {
 		if _, err := os.Lstat(name); errors.Is(err, os.ErrNotExist) {
 			continue
 		} else if err != nil {
-			return err
+			return "", err
 		}
 		files = append(files, checkoutFile(name))
 	}
 	dir, err := directory(proxy, m)
 	if err != nil {
-		return err
+		return "", err
 	}
-	base := filepath.Join(dir, version)
+	escaped, err := module.EscapeVersion(version)
+	if err != nil {
+		return "", err
+	}
+	base := filepath.Join(dir, escaped)
 	file, err := os.Create(base + ".zip")
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := errors.Join(modzip.Create(file, m, files), file.Close()); err != nil {
-		return err
+		return "", err
 	}
 	if err := os.WriteFile(base+".mod", mod, 0o644); err != nil {
-		return err
+		return "", err
 	}
 	info, err := json.Marshal(struct {
 		Version string
 		Time    time.Time
 	}{version, time.Now().UTC()})
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := os.WriteFile(base+".info", info, 0o644); err != nil {
-		return err
+		return "", err
 	}
-	return os.WriteFile(filepath.Join(dir, "list"), []byte(version+"\n"), 0o644)
+	return dir, os.WriteFile(filepath.Join(dir, "list"), []byte(version+"\n"), 0o644)
 }
 
 func copyFile(src, dst string) error {
@@ -115,8 +119,7 @@ func download(root string) (data []byte, err error) {
 	return cmd.Output()
 }
 
-func dependencies(proxy string, roots []string) error {
-	versions := map[string][]string{}
+func dependencies(proxy string, roots []string, versions map[string][]string) error {
 	for _, root := range roots {
 		data, err := download(root)
 		if err != nil {
@@ -165,10 +168,11 @@ func prepare(args []string) error {
 	if err := os.Mkdir(dest, 0o755); err != nil {
 		return err
 	}
-	if err := writeModule(dest, args[1]); err != nil {
+	dir, err := writeModule(dest, args[1])
+	if err != nil {
 		return err
 	}
-	return dependencies(dest, append([]string{"."}, args[2:]...))
+	return dependencies(dest, append([]string{"."}, args[2:]...), map[string][]string{dir: {args[1]}})
 }
 
 func main() {

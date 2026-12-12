@@ -38,7 +38,7 @@ func TestModuleProxyRejectsMissingInputsAndAnUnwritableDestination(t *testing.T)
 	root := t.TempDir()
 	t.Chdir(root)
 	dst := t.TempDir()
-	if err := writeModule(dst, "v0.1.0"); !errors.Is(err, os.ErrNotExist) {
+	if _, err := writeModule(dst, "v0.1.0"); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("missing go.mod returned %v", err)
 	}
 	if err := os.WriteFile("go.mod", []byte("module example.org/sample\ngo 1.26\n"), 0o600); err != nil {
@@ -52,7 +52,7 @@ func TestModuleProxyRejectsMissingInputsAndAnUnwritableDestination(t *testing.T)
 		t.Fatal(err)
 	}
 	var pathErr *os.PathError
-	if err := writeModule(obstruction, "v0.1.0"); !errors.As(err, &pathErr) || pathErr.Op != "mkdir" {
+	if _, err := writeModule(obstruction, "v0.1.0"); !errors.As(err, &pathErr) || pathErr.Op != "mkdir" {
 		t.Errorf("obstructed proxy directory returned %v", err)
 	}
 	if dir, err := directory(dst, module.Version{Path: "../invalid"}); err == nil || dir != "" {
@@ -77,7 +77,7 @@ func TestProxyPreparationPreservesTheSuppliedModuleFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	upstream := t.TempDir()
-	if err := writeModule(upstream, version); err != nil {
+	if _, err := writeModule(upstream, version); err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.FileServer(http.Dir(upstream)))
@@ -101,7 +101,7 @@ func TestProxyPreparationPreservesTheSuppliedModuleFiles(t *testing.T) {
 			}
 		}
 		dst := t.TempDir()
-		if err := dependencies(dst, []string{root}); err != nil {
+		if err := dependencies(dst, []string{root}, map[string][]string{}); err != nil {
 			t.Fatal(err)
 		}
 		after, err := os.ReadFile(modPath)
@@ -124,14 +124,14 @@ func TestProxyPreparationPreservesTheSuppliedModuleFiles(t *testing.T) {
 		}
 	}
 	const older, other = "v1.1.0", "example.com/another"
-	if err := writeModule(upstream, older); err != nil {
+	if _, err := writeModule(upstream, older); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile("go.mod", []byte("module "+other+"\ngo 1.26\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, v := range []string{older, version} {
-		if err := writeModule(upstream, v); err != nil {
+		if _, err := writeModule(upstream, v); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -145,8 +145,28 @@ func TestProxyPreparationPreservesTheSuppliedModuleFiles(t *testing.T) {
 		roots = append(roots, root)
 	}
 	dst := t.TempDir()
-	if err := dependencies(dst, roots); err != nil {
+	if err := dependencies(dst, roots, map[string][]string{}); err != nil {
 		t.Fatal(err)
+	}
+	const checkout = "module " + other + "\n\ngo 1.26\n"
+	if err := os.WriteFile("go.mod", []byte(checkout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, selected := range [][]string{roots, roots[2:3]} {
+		proxy := filepath.Join(t.TempDir(), "with-checkout")
+		if err := prepare(append([]string{proxy, version}, selected...)); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(proxy, filepath.FromSlash(other), "@v")
+		for file, want := range map[string]string{
+			"list":           older + "\n" + version + "\n",
+			version + ".mod": checkout,
+			older + ".mod":   "module " + other + "\ngo 1.26\n",
+		} {
+			if got, err := os.ReadFile(filepath.Join(dir, file)); err != nil || string(got) != want {
+				t.Errorf("proxy %s = %q, %v, want %q", file, got, err, want)
+			}
+		}
 	}
 	for _, blocked := range []string{"@v", "@v/" + version + ".info", "@v/list"} {
 		proxy := t.TempDir()
@@ -162,7 +182,7 @@ func TestProxyPreparationPreservesTheSuppliedModuleFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 		var pathErr *os.PathError
-		if err := dependencies(proxy, roots[:1]); !errors.As(err, &pathErr) || pathErr.Path != name {
+		if err := dependencies(proxy, roots[:1], map[string][]string{}); !errors.As(err, &pathErr) || pathErr.Path != name {
 			t.Errorf("blocked dependency at %s returned %v", name, err)
 		}
 	}
@@ -195,7 +215,7 @@ func TestModuleProxyReportsTheFileThatPreventsPublication(t *testing.T) {
 	if err := os.WriteFile("go.mod", []byte("module "+path+"\ngo 1.26\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeModule(t.TempDir(), version); err == nil {
+	if _, err := writeModule(t.TempDir(), version); err == nil {
 		t.Fatal("archived a checkout without a Git work tree")
 	}
 	if output, err := exec.Command("git", "init", "--quiet").CombinedOutput(); err != nil {
@@ -207,7 +227,7 @@ func TestModuleProxyReportsTheFileThatPreventsPublication(t *testing.T) {
 		if err := os.MkdirAll(blocked, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		err := writeModule(proxy, version)
+		_, err := writeModule(proxy, version)
 		var pathErr *os.PathError
 		if !errors.As(err, &pathErr) || filepath.Clean(pathErr.Path) != blocked {
 			t.Errorf("obstructed %s returned %v", blocked, err)
@@ -240,7 +260,7 @@ func TestArchiveRefusesNamesThatGoCannotExtractOnEveryPlatform(t *testing.T) {
 		t.Fatal(err)
 	}
 	proxy := t.TempDir()
-	if err := writeModule(proxy, "v1.0.0"); err == nil || !strings.Contains(err.Error(), "AUX.go") {
+	if _, err := writeModule(proxy, "v1.0.0"); err == nil || !strings.Contains(err.Error(), "AUX.go") {
 		t.Errorf("reserved filename returned %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(proxy, "example.org", "sample", "@v", "list")); !errors.Is(err, os.ErrNotExist) {
@@ -265,7 +285,7 @@ func TestArchiveRefusesNamesThatGoCannotExtractOnEveryPlatform(t *testing.T) {
 		t.Fatal(err)
 	}
 	var pathErr *os.PathError
-	if err := writeModule(proxy, "v1.0.0"); !errors.As(err, &pathErr) || pathErr.Path != "sub/p.go" || pathErr.Op != "lstat" {
+	if _, err := writeModule(proxy, "v1.0.0"); !errors.As(err, &pathErr) || pathErr.Path != "sub/p.go" || pathErr.Op != "lstat" {
 		t.Errorf("unreadable tracked file returned %v", err)
 	}
 }
@@ -302,7 +322,7 @@ func TestModuleDownloadRemovesItsPrivateModuleFilesOnSuccessAndFailure(t *testin
 }
 
 func TestCandidateArchiveContainsThePresentCheckoutAndCanonicalModuleMetadata(t *testing.T) {
-	const modulePath, version = "example.org/sample", "v1.2.3"
+	const modulePath, version, escaped = "example.org/sample", "v1.2.3-RC.1", "v1.2.3-!r!c.1"
 	const mod = "module " + modulePath + "\ngo 1.26\n"
 	root := t.TempDir()
 	t.Chdir(root)
@@ -331,7 +351,7 @@ func TestCandidateArchiveContainsThePresentCheckoutAndCanonicalModuleMetadata(t 
 		t.Fatal(err)
 	}
 	dir := filepath.Join(proxy, filepath.FromSlash(modulePath), "@v")
-	z, err := zip.OpenReader(filepath.Join(dir, version+".zip"))
+	z, err := zip.OpenReader(filepath.Join(dir, escaped+".zip"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,13 +379,13 @@ func TestCandidateArchiveContainsThePresentCheckoutAndCanonicalModuleMetadata(t 
 	if !maps.Equal(files, want) {
 		t.Errorf("archive contains %v, want %v", files, want)
 	}
-	for file, contents := range map[string]string{version + ".mod": mod, "list": version + "\n"} {
+	for file, contents := range map[string]string{escaped + ".mod": mod, "list": version + "\n"} {
 		data, err := os.ReadFile(filepath.Join(dir, file))
 		if err != nil || string(data) != contents {
 			t.Errorf("proxy metadata %s = %q, %v", file, data, err)
 		}
 	}
-	info, err := os.ReadFile(filepath.Join(dir, version+".info"))
+	info, err := os.ReadFile(filepath.Join(dir, escaped+".info"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,7 +403,7 @@ func TestCandidateArchiveContainsThePresentCheckoutAndCanonicalModuleMetadata(t 
 	if err := prepare([]string{filepath.Join(t.TempDir(), "proxy"), version, missing}); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), missing) {
 		t.Errorf("missing dependency root returned %v", err)
 	}
-	if err := writeModule(t.TempDir(), "invalid-version"); err == nil {
+	if _, err := writeModule(t.TempDir(), "invalid-version"); err == nil {
 		t.Error("accepted invalid candidate version")
 	}
 }
@@ -437,7 +457,7 @@ func TestProxyRejectsMalformedDownloadMetadata(t *testing.T) {
 	}
 	t.Setenv("PATH", dir)
 	var syntax *json.SyntaxError
-	if err := dependencies(t.TempDir(), []string{dir}); !errors.As(err, &syntax) {
+	if err := dependencies(t.TempDir(), []string{dir}, map[string][]string{}); !errors.As(err, &syntax) {
 		t.Errorf("malformed download metadata lost its JSON error: %v", err)
 	}
 }
