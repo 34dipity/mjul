@@ -3,6 +3,7 @@
 package gotool_test
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/P4suta/mjul/internal/adapter/gotool"
 	"github.com/P4suta/mjul/internal/instrument"
@@ -257,4 +259,61 @@ func snapshot(t *testing.T, dir string) []string {
 		t.Fatal(err)
 	}
 	return entries
+}
+
+func TestCancelBuildStopsTheCompilerWrapper(t *testing.T) {
+	dir := module(t, map[string]string{
+		"go.mod":    "module example.org/p\ngo 1.26\n",
+		"p.go":      "package p\n",
+		"p_test.go": "package p\nimport \"testing\"\nfunc TestP(t *testing.T) {}\n",
+		"wrapper/main.go": `package main
+import ("os"; "time")
+func main() {
+	marker := os.Getenv("MJUL_BUILD_MARKER")
+	if err := os.WriteFile(marker, nil, 0600); err != nil { panic(err) }
+	for range 500 {
+		if _, err := os.Stat(marker+".released"); err == nil { break }
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := os.WriteFile(marker+".finished", nil, 0600); err != nil { panic(err) }
+}
+`,
+	})
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", "wrapper.exe", "./wrapper")
+	cmd.Dir, cmd.Env = dir, environment()
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build compiler wrapper: %v\n%s", err, output)
+	}
+	marker := filepath.Join(dir, "started")
+	env := append(environment(), "GOFLAGS=-toolexec=./wrapper.exe", "MJUL_BUILD_MARKER="+marker)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := gotool.BuildTest(ctx, gotool.BuildConfig{Dir: dir, Env: env}, gotool.Target{
+			ImportPath: "example.org/p", Dir: dir, Output: filepath.Join(dir, "binary.test"),
+		})
+		done <- err
+	}()
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("compiler wrapper did not start: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("build lost cancellation: %v", err)
+	}
+	if err := os.WriteFile(marker+".released", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if _, err := os.Stat(marker + ".finished"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("compiler wrapper outlived cancellation: %v", err)
+	}
 }

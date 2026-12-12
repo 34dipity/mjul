@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/P4suta/mjul/internal/adapter/process"
 	"github.com/P4suta/mjul/internal/instrument"
 )
 
@@ -106,8 +107,8 @@ func absolute(dir string) error {
 	return nil
 }
 
-func command(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "go", args...)
+func command(dir string, env []string, args ...string) *exec.Cmd {
+	cmd := exec.Command("go", args...)
 	if env == nil {
 		env = os.Environ()
 	}
@@ -124,10 +125,10 @@ func (c BuildConfig) flags() []string {
 }
 
 func run(ctx context.Context, c BuildConfig, importPath string, args ...string) ([]byte, error) {
-	cmd := command(ctx, c.Dir, c.Env, append(append(args, c.flags()...), importPath)...)
+	cmd := command(c.Dir, c.Env, append(append(args, c.flags()...), importPath)...)
 	var out, diagnostics bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &diagnostics
-	if err := cmd.Run(); err != nil {
+	if err := process.RunCommand(ctx, cmd); err != nil {
 		return nil, &BuildError{Package: importPath, Output: diagnostics.String() + out.String(), Err: err}
 	}
 	return out.Bytes(), nil

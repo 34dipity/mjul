@@ -117,7 +117,7 @@ func TestBuildErrorsPreserveCompilerDiagnosticsAndExitStatus(t *testing.T) {
 
 func TestBuildUsesOnlyTheRequestedEnvironmentAndFlags(t *testing.T) {
 	root := t.TempDir()
-	cmd := command(t.Context(), root, []string{"TEST_SCOPE=selected"}, "list", ".")
+	cmd := command(root, []string{"TEST_SCOPE=selected"}, "list", ".")
 	if cmd.Dir != root || !slices.Equal(cmd.Env, []string{"TEST_SCOPE=selected", "PWD=" + root}) {
 		t.Errorf("unexpected directory or environment for the selected scope: %q, %d entries", cmd.Dir, len(cmd.Env))
 	}

@@ -27,6 +27,26 @@ type Result struct {
 	Timeout, Memory bool
 }
 
+func RunCommand(ctx context.Context, cmd *exec.Cmd) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cmd.WaitDelay = time.Second
+	g, err := startGroup(cmd, 0)
+	if err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		return errors.Join(err, g.stop())
+	case <-ctx.Done():
+		stop := g.stop()
+		return errors.Join(ctx.Err(), stop, <-done)
+	}
+}
+
 func Run(ctx context.Context, req Request) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
