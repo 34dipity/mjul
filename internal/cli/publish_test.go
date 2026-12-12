@@ -40,6 +40,9 @@ func TestReportWritersShareOneLockAndReleaseItOnFailure(t *testing.T) {
 	if err := publishReports(dir, files, false); err != nil {
 		t.Fatal(err)
 	}
+	if len(files) != 1 || string(files["report.json"]) != "current" {
+		t.Errorf("publishing changed the caller's outputs: %v", files)
+	}
 }
 
 func TestInterruptedPublicationNeverPairsProjectionsFromDifferentRuns(t *testing.T) {
@@ -92,4 +95,78 @@ func TestInterruptedPublicationNeverPairsProjectionsFromDifferentRuns(t *testing
 		}
 	}
 	t.Fatal("no successful publication")
+}
+
+func TestInvalidReportPathsPreserveTheUnderlyingFileError(t *testing.T) {
+	dir := t.TempDir()
+	if regular, err := regularReportFile(dir); regular || err == nil {
+		t.Errorf("directory treated as a regular file: %t, %v", regular, err)
+	}
+	invalid := filepath.Join(dir, "invalid\x00path")
+	var issue *os.PathError
+	if _, err := readOptionalReport(invalid); !errors.As(err, &issue) || issue.Path != invalid {
+		t.Errorf("invalid path returned %v", err)
+	}
+}
+
+func TestPublicationLeavesARecoverableCopyWhenRollbackIsBlocked(t *testing.T) {
+	dir := t.TempDir()
+	saved := map[string][]byte{"report.json": []byte("original"), "index.html": []byte("page")}
+	if err := publishReports(dir, saved, false); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "mjul-report")
+	rejected := errors.New("rename failed")
+	files := map[string][]byte{"report.json": []byte("replacement")}
+	err := replaceReports(path, files, false, func(source, dest string) error {
+		if dest == filepath.Join(path, "report.json") {
+			if err := os.Mkdir(filepath.Join(path, "index.html"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return rejected
+		}
+		return os.Rename(source, dest)
+	})
+	if !errors.Is(err, rejected) {
+		t.Fatalf("lost publication error: %v", err)
+	}
+	retained, issue := filepath.Glob(filepath.Join(path, ".mjul-set-*"))
+	if issue != nil || len(retained) != 1 || !strings.Contains(err.Error(), retained[0]) {
+		t.Fatalf("missing rollback location: %v, %v, %v", retained, issue, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(retained[0], "prior-index.html")); err != nil || string(data) != "page" {
+		t.Errorf("missing previous projection: %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(path, "report.json")); err != nil || string(data) != "original" {
+		t.Errorf("missing previous report: %q, %v", data, err)
+	}
+}
+
+func TestFailedFormatAdditionDoesNotClaimUnpublishedFiles(t *testing.T) {
+	dir := t.TempDir()
+	original := map[string][]byte{"report.json": []byte("first"), "index.html": []byte("first page")}
+	if err := publishReports(dir, original, false); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "mjul-report")
+	block := filepath.Join(path, "summary.md")
+	if err := os.Mkdir(block, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{"report.json": original["report.json"], "stryker.json": []byte("results"), "summary.md": []byte("summary")}
+	if err := publishReports(dir, files, true); err == nil {
+		t.Fatal("added a format over a directory")
+	}
+	if data, err := os.ReadFile(filepath.Join(path, projectionList)); err != nil || string(data) != "index.html\n" {
+		t.Errorf("failed addition changed the managed files to %q, %v", data, err)
+	}
+	if _, err := os.Lstat(filepath.Join(path, "stryker.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("part of a failed addition was published: %v", err)
+	}
+	if err := publishReports(dir, map[string][]byte{"report.json": []byte("second")}, false); err != nil {
+		t.Errorf("unrelated directory blocked the next run: %v", err)
+	}
+	if info, err := os.Lstat(block); err != nil || !info.IsDir() {
+		t.Errorf("unrelated directory changed: %v", err)
+	}
 }

@@ -64,6 +64,7 @@ func replaceReports(path string, files map[string][]byte, extend bool, rename fu
 	}
 	owned := strings.Fields(string(prior))
 	var projections, replace []string
+	order := []string{projectionList}
 	for _, name := range slices.Sorted(maps.Values(formatFiles)) {
 		if name == native {
 			continue
@@ -73,24 +74,20 @@ func replaceReports(path string, files map[string][]byte, extend bool, rename fu
 		if requested || extend && managed {
 			projections = append(projections, name)
 		}
-		if requested || managed {
+		if requested {
+			order = append(order, name)
+		}
+		if requested || !extend && managed {
 			replace = append(replace, name)
 		}
 	}
 	files = maps.Clone(files)
 	files[projectionList] = []byte(strings.Join(projections, "\n") + "\n")
-	order := append([]string{projectionList}, projections...)
-	if extend {
-		for _, name := range order {
-			if data, ok := files[name]; ok {
-				if err := storage.Write(filepath.Join(path, name), data, 0o644); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+	replace = append(replace, projectionList)
+	if !extend {
+		replace = append(replace, native)
+		order = append(order, native)
 	}
-	order = append(order, native)
 	stage, err := os.MkdirTemp(path, ".mjul-set-")
 	if err != nil {
 		return err
@@ -112,12 +109,12 @@ func replaceReports(path string, files map[string][]byte, extend bool, rename fu
 		}
 		err = errors.Join(err, os.RemoveAll(stage))
 	}()
-	for name, data := range files {
-		if err := os.WriteFile(filepath.Join(stage, name), data, 0o644); err != nil {
+	for _, name := range order {
+		if err := os.WriteFile(filepath.Join(stage, name), files[name], 0o644); err != nil {
 			return err
 		}
 	}
-	for _, name := range append(replace, projectionList, native) {
+	for _, name := range replace {
 		source := filepath.Join(path, name)
 		if exists, err := regularReportFile(source); err != nil {
 			return err
