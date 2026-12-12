@@ -1,0 +1,336 @@
+package filter
+
+import (
+	"bytes"
+	"fmt"
+	"maps"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/P4suta/mjul/internal/core/identity"
+)
+
+type Glob struct {
+	pattern  string
+	segments []string
+}
+
+type GlobError struct {
+	Pattern string
+	Reason  string
+}
+
+func (e *GlobError) Error() string {
+	return fmt.Sprintf("the pattern %q %s", e.Pattern, e.Reason)
+}
+
+func globProblem(p string) string {
+	switch {
+	case p == "":
+		return "is empty"
+	case strings.Contains(p, `\`):
+		return "holds a backslash; separate segments with slashes"
+	case strings.HasPrefix(p, "/"):
+		return "is absolute; write it relative to the directory that mjul runs in"
+	case strings.HasSuffix(p, "/"):
+		return "ends with a slash; write dir/** for a directory"
+	}
+	for _, segment := range strings.Split(p, "/") {
+		switch {
+		case segment == "":
+			return "holds an empty segment"
+		case segment == "." || segment == "..":
+			return "holds a . or .. segment"
+		case segment != "**" && strings.Contains(segment, "**"):
+			return "holds ** inside a segment; ** must be a whole segment"
+		}
+		if _, err := path.Match(segment, ""); err != nil {
+			return "holds the malformed segment " + strconv.Quote(segment)
+		}
+	}
+	return ""
+}
+
+func ParseGlob(p string) (Glob, error) {
+	if reason := globProblem(p); reason != "" {
+		return Glob{}, &GlobError{Pattern: p, Reason: reason}
+	}
+	return Glob{pattern: p, segments: strings.Split(p, "/")}, nil
+}
+
+func (g Glob) String() string {
+	return g.pattern
+}
+
+func (g Glob) Match(file string) bool {
+	return matchSegments(g.segments, strings.Split(file, "/"))
+}
+
+func matchSegments(pattern, file []string) bool {
+	for len(pattern) > 0 {
+		if pattern[0] == "**" {
+			for skip := 0; skip <= len(file); skip++ {
+				if matchSegments(pattern[1:], file[skip:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if len(file) == 0 {
+			return false
+		}
+		if ok, err := path.Match(pattern[0], file[0]); err != nil || !ok {
+			return false
+		}
+		pattern, file = pattern[1:], file[1:]
+	}
+	return len(file) == 0
+}
+
+type Files struct {
+	include []Glob
+	exclude []Glob
+}
+
+func parseGlobs(patterns []string) ([]Glob, error) {
+	globs := make([]Glob, 0, len(patterns))
+	for _, p := range patterns {
+		g, err := ParseGlob(p)
+		if err != nil {
+			return nil, err
+		}
+		globs = append(globs, g)
+	}
+	return globs, nil
+}
+
+func NewFiles(include, exclude []string) (Files, error) {
+	in, err := parseGlobs(include)
+	if err != nil {
+		return Files{}, err
+	}
+	out, err := parseGlobs(exclude)
+	if err != nil {
+		return Files{}, err
+	}
+	return Files{include: in, exclude: out}, nil
+}
+
+func anyMatch(globs []Glob, file string) bool {
+	return slices.ContainsFunc(globs, func(g Glob) bool { return g.Match(file) })
+}
+
+func (f Files) Admits(file string) bool {
+	return (len(f.include) == 0 || anyMatch(f.include, file)) && !anyMatch(f.exclude, file)
+}
+
+func (f Files) Unmatched(files []string) []Glob {
+	var unmatched []Glob
+	for _, g := range slices.Concat(f.include, f.exclude) {
+		if !slices.ContainsFunc(files, g.Match) {
+			unmatched = append(unmatched, g)
+		}
+	}
+	return unmatched
+}
+
+type Changes struct {
+	lines map[string]map[int]bool
+	whole map[string]bool
+}
+
+type DiffError struct {
+	Line   int
+	Reason string
+}
+
+func (e *DiffError) Error() string {
+	return fmt.Sprintf("diff line %d: %s", e.Line, e.Reason)
+}
+
+var hunkHeader = regexp.MustCompile(`^@@ -[0-9]+(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@`)
+
+func count(s string) int {
+	if s == "" {
+		return 1
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+func newPath(line string) (string, bool) {
+	name := strings.TrimSuffix(strings.TrimPrefix(line, "+++ "), "\t")
+	if name == "/dev/null" {
+		return "", true
+	}
+	if strings.HasPrefix(name, `"`) {
+		unquoted, err := strconv.Unquote(name)
+		if err != nil {
+			return "", false
+		}
+		name = unquoted
+	}
+	after, ok := strings.CutPrefix(name, "b/")
+	return after, ok
+}
+
+type diffParser struct {
+	changes        Changes
+	file           string
+	inFile         bool
+	removed, added int
+	next           int
+	number         int
+	removedSeen    int
+	addedSeen      int
+}
+
+func (p *diffParser) fail(reason string) error {
+	return &DiffError{Line: p.number, Reason: reason}
+}
+
+func (p *diffParser) inHunk() bool {
+	return p.removedSeen < p.removed || p.addedSeen < p.added
+}
+
+func (p *diffParser) line(text string) error {
+	if p.inHunk() {
+		switch {
+		case strings.HasPrefix(text, "-") && p.removedSeen < p.removed && p.addedSeen == 0:
+			p.removedSeen++
+		case strings.HasPrefix(text, "+") && p.addedSeen < p.added:
+			if p.file != "" {
+				p.changes.lines[p.file][p.next+p.addedSeen] = true
+			}
+			p.addedSeen++
+		case strings.HasPrefix(text, `\ `):
+		default:
+			return p.fail("the hunk ends before its stated length")
+		}
+		return nil
+	}
+	switch {
+	case strings.HasPrefix(text, `\ `):
+	case strings.HasPrefix(text, "diff --git "):
+		p.inFile, p.file = true, ""
+	case !p.inFile:
+		return p.fail("text outside a file section")
+	case strings.HasPrefix(text, "+++ "):
+		name, ok := newPath(text)
+		if !ok {
+			return p.fail("the new path is malformed")
+		}
+		p.file = name
+		if name != "" && p.changes.lines[name] == nil {
+			p.changes.lines[name] = map[int]bool{}
+		}
+	case strings.HasPrefix(text, "@@"):
+		match := hunkHeader.FindStringSubmatch(text)
+		if match == nil {
+			return p.fail("the hunk header is malformed")
+		}
+		p.removed, p.added = count(match[1]), count(match[3])
+		start, err := strconv.Atoi(match[2])
+		if err != nil || p.removed < 0 || p.added < 0 {
+			return p.fail("the hunk header is malformed")
+		}
+		p.next, p.removedSeen, p.addedSeen = start, 0, 0
+	case strings.HasPrefix(text, "+"), strings.HasPrefix(text, "-") && !strings.HasPrefix(text, "--- "):
+		return p.fail("a hunk line exceeds the stated length")
+	}
+	return nil
+}
+
+func ParseDiff(diff []byte) (Changes, error) {
+	p := diffParser{changes: Changes{lines: map[string]map[int]bool{}, whole: map[string]bool{}}}
+	for len(diff) > 0 {
+		p.number++
+		text := diff
+		if i := bytes.IndexByte(diff, '\n'); i >= 0 {
+			text, diff = diff[:i], diff[i+1:]
+		} else {
+			diff = nil
+		}
+		if err := p.line(string(text)); err != nil {
+			return Changes{}, err
+		}
+	}
+	if p.inHunk() {
+		return Changes{}, p.fail("the diff ends inside a hunk")
+	}
+	for name, lines := range p.changes.lines {
+		if len(lines) == 0 {
+			delete(p.changes.lines, name)
+		}
+	}
+	return p.changes, nil
+}
+
+func (c Changes) Files() []string {
+	return slices.Sorted(maps.Keys(c.lines))
+}
+
+func (c Changes) Lines(file string) []int {
+	return slices.Sorted(maps.Keys(c.lines[file]))
+}
+
+func (c Changes) Touches(file string, first, last int) bool {
+	if c.whole[file] {
+		return true
+	}
+	for line := range c.lines[file] {
+		if first <= line && line <= last {
+			return true
+		}
+	}
+	return false
+}
+
+func (c Changes) WithWholeFile(file string) Changes {
+	whole := maps.Clone(c.whole)
+	if whole == nil {
+		whole = map[string]bool{}
+	}
+	whole[file] = true
+	return Changes{lines: c.lines, whole: whole}
+}
+
+type IDs struct {
+	named map[identity.ID]bool
+	order []identity.ID
+}
+
+func ParseIDs(names []string) (IDs, error) {
+	ids := IDs{named: map[identity.ID]bool{}}
+	for _, name := range names {
+		id, err := identity.Parse(name)
+		if err != nil {
+			return IDs{}, err
+		}
+		if !ids.named[id] {
+			ids.named[id] = true
+			ids.order = append(ids.order, id)
+		}
+	}
+	return ids, nil
+}
+
+func (s IDs) Admits(id identity.ID) bool {
+	return len(s.named) == 0 || s.named[id]
+}
+
+func (s IDs) Unmatched(all []identity.ID) []identity.ID {
+	var unmatched []identity.ID
+	for _, id := range s.order {
+		if !slices.Contains(all, id) {
+			unmatched = append(unmatched, id)
+		}
+	}
+	return unmatched
+}

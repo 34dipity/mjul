@@ -164,6 +164,14 @@ In experiment 6, a launch through `go tool test2json` took 54.6 ms, a launch thr
 Selection applies the operator profile, the operator and file filters, the changed lines of `--since`, the suppression directives and settings, and the shard.
 A suppression without a reason, and a suppression that matches no mutant, end the run with a usage error.
 
+The filters live in `internal/core/filter`.
+A file pattern is a slash-separated path whose segments follow `path.Match`, and a `**` segment matches any number of segments.
+A file passes when an include pattern matches it, or when there is no include pattern, and no exclude pattern matches it.
+A file pattern or a `--mutant` identifier that matches nothing ends the run with a usage error, because it is almost always a typo.
+`--since` parses the output of `git diff --unified=0` into the changed lines of the new tree, and it counts every line of an untracked file as changed.
+The parser checks each hunk against the lengths its header states, so a truncated diff fails instead of dropping lines.
+A mutant passes when its span holds a changed line.
+
 ### Execute
 
 A pool of workers runs the selected mutants.
