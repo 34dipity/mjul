@@ -451,11 +451,21 @@ func TestReportPublicationRetiresOnlyPreviousProjections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	backup := filepath.Join(path, "backup.json")
+	if err := os.WriteFile(backup, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := Execute(t.Context(), dir, []string{"merge", "--output", backup, nativeFile}, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("merging into an existing custom file exited %d", code)
+	}
+	if _, err := readReport(dir, backup); err != nil {
+		t.Fatalf("custom merge did not update the requested file: %v", err)
+	}
 	if code := Execute(t.Context(), dir, []string{"report", "--format", "stryker"}, io.Discard, io.Discard); code != 0 {
 		t.Fatalf("adding a format exited %d", code)
 	}
 	if after, err := os.Stat(native); err != nil || !os.SameFile(before, after) {
-		t.Errorf("adding a format replaced the native report: %v", err)
+		t.Errorf("a custom merge or added format replaced the native report: %v", err)
 	}
 	for _, name := range []string{"index.html", "summary.md", "stryker.json"} {
 		if _, err := os.Stat(filepath.Join(path, name)); err != nil {
