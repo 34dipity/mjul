@@ -65,6 +65,9 @@ The stable path keeps the compiler's action identifiers stable between runs, as 
 
 Discovery uses `golang.org/x/tools/go/packages` to load syntax and type information for packages matching the selected patterns.
 `internal/instrument` type-checks the non-test files of each package through an importer port and walks them with that type information.
+The loader uses the Go compiler's cgo declarations to type-check selectors such as `C.int` in the original source.
+The instrumenter restores the selector spelling before it locates candidates, so generated filenames and positions stay out of mutation identities.
+When a package or its tests embed a Go source file as data, discovery skips that file to preserve the embedded bytes.
 It yields a candidate for each site of each selected operator, and the original and replacement text in the candidate's identity key form its textual patch.
 Every textual patch must build, so discovery skips a site with a stated reason when the patch or its guard would break the build.
 A guard would make a constant expression non-constant, so constant expressions stay unchanged.

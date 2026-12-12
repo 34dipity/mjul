@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -658,5 +659,98 @@ func TestSecond(t *testing.T) { if ready && F(2) != 3 { t.Fatal("bad result") } 
 			m.Runs[0].Failed || m.Runs[1].Test != "example.org/p (package)" || !m.Runs[1].Failed {
 			t.Errorf("missed a failure visible only to the whole package: %s, %+v", m.Verdict, m.Runs)
 		}
+	}
+}
+
+func TestEmbeddedGoSourcesKeepTheirOriginalBytes(t *testing.T) {
+	for _, source := range []string{"data.go", "data_test.go"} {
+		t.Run(source, func(t *testing.T) {
+			opts := project(t, map[string]string{
+				"go.mod":   "module example.org/assets\ngo 1.26\n",
+				"value.go": "package assets\nfunc Value(i int) int { return i+1 }\n",
+				source:     "package assets\nimport _ \"embed\"\n//go:embed value.go\nvar original string\n",
+				"read.go":  "package assets\nfunc Read(i int) int { return Value(i)+2 }\n",
+				"read_test.go": `package assets
+import ("os"; "testing")
+func TestRead(t *testing.T) {
+	data, err := os.ReadFile("value.go")
+	if err != nil || string(data) != original { t.Fatal("changed embedded bytes") }
+	if Read(1) != 4 { t.Fatal("read") }
+}
+`,
+			})
+			opts.Workers, opts.Limit = 1, 10*time.Second
+			r, err := Measure(t.Context(), opts, false)
+			if err != nil || len(r.Mutants) == 0 {
+				t.Fatalf("embedded source measurement: %v", err)
+			}
+			for _, m := range r.Mutants {
+				if m.File != "read.go" || m.Verdict != "Killed" {
+					t.Errorf("unexpected result for %s: %s", m.File, m.Verdict)
+				}
+			}
+			if !slices.ContainsFunc(r.Skips, func(s report.Skip) bool {
+				return s.File == "value.go" && s.Line == 1 && strings.Contains(s.Reason, "embedded")
+			}) {
+				t.Errorf("missing embedded input explanation: %+v", r.Skips)
+			}
+		})
+	}
+}
+
+func TestCgoArithmeticUsesOriginalSourceCoordinates(t *testing.T) {
+	mode, err := exec.CommandContext(t.Context(), "go", "env", "CGO_ENABLED").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(mode)) != "1" {
+		t.Skip("the active Go toolchain disables cgo")
+	}
+	const source = `package numbers
+/*
+#define STEP 1
+static int identity(int n) { return n; }
+*/
+import "C"
+func Increment(n int) int {
+	v, _ := C.identity(C.int(n))
+	return int(v + C.STEP)
+}
+`
+	opts := project(t, map[string]string{
+		"go.mod":   "module example.org/numbers\ngo 1.26\n",
+		"value.go": source,
+		"other.go": `package numbers
+func Twice(n int) int { return Increment(n)*2 }
+func Shadow() int {
+	C := struct{ n int }{3}
+	return C.n
+}
+`,
+		"value_test.go": `package numbers
+import "testing"
+func TestIncrement(t *testing.T) {
+	if Twice(3) != 8 || Shadow() != 3 { t.Fatal("unexpected result") }
+}
+`,
+	})
+	opts.Workers, opts.Limit = 1, 10*time.Second
+	r, err := Measure(t.Context(), opts, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	var converted, plain bool
+	for _, m := range r.Mutants {
+		if m.Verdict != "Killed" || m.File != "value.go" && m.File != "other.go" {
+			t.Fatalf("unexpected cgo mutation %s at %s: %s, %s", m.ID, m.File, m.Verdict, m.Reason)
+		}
+		converted = converted || m.File == "value.go" && m.Key.Start.Line == 9 && m.Key.Start.Column == 15 && m.Key.Original == "+" && r.Files[m.File] == source
+		plain = plain || m.File == "other.go" && m.Key.Original == "*"
+	}
+	if !converted || !plain {
+		t.Errorf("missed arithmetic: cgo %t, plain %t, skips %v", converted, plain, r.Skips)
 	}
 }

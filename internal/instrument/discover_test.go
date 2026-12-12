@@ -1231,7 +1231,7 @@ func TestEverySkipReasonHasADistinctDescription(t *testing.T) {
 		}
 		seen[s] = true
 	}
-	if len(seen) != 16 {
+	if len(seen) != 17 {
 		t.Errorf("SkipReasons() = %v", instrument.SkipReasons())
 	}
 }
@@ -1382,4 +1382,58 @@ func use(b *s.Builder) {
 		t.Errorf("missing last use of the dot import: %v", render(d))
 	}
 	checkCandidates(t, p.Importer, []byte(src), d)
+}
+
+func TestCgoBindingsDistinguishCallsPointersAndConstants(t *testing.T) {
+	const generated = `package p
+type _Ctype_number int
+const _Ciconst_step = 2
+const _Cfconst_scale = 2.5
+const _Csconst_tag = "step"
+var _Cvar_current *_Ctype_number
+var _Cfpvar_fp_inc *byte
+func _Cfunc_inc(_Ctype_number) _Ctype_number
+func _C2func_inc(_Ctype_number) (_Ctype_number, error)
+func _Cfunc__CMalloc(int) *byte
+func _Cmacro_value() _Ctype_number
+var _Cother_unused int
+var _Cignore int
+var ordinary int
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "_cgo_gotypes.go", generated, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiled, err := (&types.Config{}).Check("example.com/m/p", fset, []*ast.File{file}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cgo := instrument.CgoBindings(compiled)
+	if !cgo.Complete() || len(cgo.Scope().Names()) != 10 {
+		t.Fatalf("C declarations: %v", cgo.Scope().Names())
+	}
+	const source = `package p
+import "C"
+const step, scale, tag = C.step, C.scale, C.tag
+var pointer, allocated *byte = C.inc, C.malloc(1)
+var incremented, callErr = C.inc(C.current)
+func add(n int) int {
+	C.current = C.number(n)
+	next, err := C.inc(C.current)
+	if err != nil { return n }
+	return int(C.inc(next) + C.value)
+}
+`
+	p := pkg(t, "go1.26", instrument.File{Path: "p.go", Source: []byte(source)})
+	p.Cgo, p.Importer = cgo, fakeImporter{"C": cgo}
+	d, err := instrument.Discover(p, everyOperator(t))
+	if err != nil || len(d.Candidates) == 0 {
+		t.Fatalf("discover cgo selectors: %v, %v", err, d.Skips)
+	}
+	for _, c := range d.Candidates {
+		if strings.Contains(c.Key().Fields().Original, "Value_") {
+			t.Fatalf("generated name in source: %v", c.Key())
+		}
+	}
 }

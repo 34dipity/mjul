@@ -30,9 +30,11 @@ type Package struct {
 	GoVersion  string
 	Files      []File
 	Importer   types.Importer
+	Cgo        *types.Package
 
 	TestFiles      []File
 	DirectoryFiles []string
+	Embedded       []string
 }
 
 type SkipReason int
@@ -54,6 +56,7 @@ const (
 	RedeclaredPredeclared
 	RecoverInFunctionLiteral
 	UnkeepableOrder
+	EmbeddedFile
 )
 
 const genericsVersion = "go1.21"
@@ -62,7 +65,7 @@ func SkipReasons() []SkipReason {
 	return []SkipReason{
 		GeneratedFile, OldLanguageVersion, ConstantExpression, DivisionByConstantZero, RemovesLastUse,
 		UnspellableZero, AlreadyZero, NoLoop, NoEffect, EndsFunction, DuplicateKey, BreaksTerminatingLoop,
-		UnspellableType, RedeclaredPredeclared, RecoverInFunctionLiteral, UnkeepableOrder,
+		UnspellableType, RedeclaredPredeclared, RecoverInFunctionLiteral, UnkeepableOrder, EmbeddedFile,
 	}
 }
 
@@ -70,6 +73,8 @@ func (r SkipReason) String() string {
 	switch r {
 	case GeneratedFile:
 		return "generated file"
+	case EmbeddedFile:
+		return "Go source also embedded as data"
 	case OldLanguageVersion:
 		return "language version before " + genericsVersion
 	case ConstantExpression:
@@ -168,6 +173,9 @@ func check(p Package, sources []File) (*checked, error) {
 		}
 		c.files = append(c.files, parsed)
 	}
+	if p.Cgo != nil {
+		defer c.bindCgo(p.Cgo)()
+	}
 	config := types.Config{Importer: p.Importer, GoVersion: p.GoVersion, Error: func(err error) { c.errors = append(c.errors, err) }}
 	c.pkg, _ = config.Check(p.ImportPath, c.fset, c.files, c.info)
 	return c, nil
@@ -244,6 +252,10 @@ type sortedSkip struct {
 }
 
 func (w *walker) walkFile() error {
+	if slices.Contains(w.pkg.Embedded, w.file.Path) {
+		w.discovery.Skips = append(w.discovery.Skips, w.fileSkip(EmbeddedFile))
+		return nil
+	}
 	if ast.IsGenerated(w.ast) {
 		w.discovery.Skips = append(w.discovery.Skips, w.fileSkip(GeneratedFile))
 		return nil

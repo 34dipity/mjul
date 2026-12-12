@@ -135,18 +135,21 @@ func run(ctx context.Context, c BuildConfig, importPath string, args ...string) 
 }
 
 func seen(ctx context.Context, c BuildConfig, t Target) error {
-	out, err := run(ctx, c, t.ImportPath, "list", "-find", "-json=Dir,GoFiles")
+	out, err := run(ctx, c, t.ImportPath, "list", "-find", "-json=Dir,GoFiles,CgoFiles")
 	if err != nil {
 		return err
 	}
 	var listed struct {
-		Dir     string
-		GoFiles []string
+		Dir      string
+		GoFiles  []string
+		CgoFiles []string
 	}
 	if err := json.Unmarshal(out, &listed); err != nil {
 		return err
 	}
-	missing := slices.DeleteFunc(slices.Clone(t.Overlaid), func(name string) bool { return slices.Contains(listed.GoFiles, name) })
+	missing := slices.DeleteFunc(slices.Clone(t.Overlaid), func(name string) bool {
+		return slices.Contains(listed.GoFiles, name) || slices.Contains(listed.CgoFiles, name)
+	})
 	if listed.Dir != t.Dir || len(missing) > 0 {
 		return &OverlayError{Package: t.ImportPath, Dir: t.Dir, Listed: listed.Dir, Missing: missing}
 	}

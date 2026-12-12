@@ -2,6 +2,7 @@ package instrument
 
 import (
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/scanner"
@@ -467,8 +468,14 @@ func TestEmbeddingReportsEveryUnclaimedCandidateInOrder(t *testing.T) {
 		t.Fatalf("unmatched sites returned %v", err)
 	}
 	missing := strings.Split(strings.TrimPrefix(err.Error(), "no site holds the candidates "), ", ")
-	if len(missing) != len(candidates) || !slices.IsSorted(missing) || !strings.HasPrefix(missing[0], "p/p.go:2:") {
-		t.Errorf("missing or unordered sites: %v", missing)
+	var want []string
+	for _, c := range candidates {
+		f := c.Key().Fields()
+		want = append(want, fmt.Sprintf("%s:%d:%d %s/%s", f.File, f.Start.Line, f.Start.Column, f.Operator, f.Variant))
+	}
+	slices.Sort(want)
+	if !slices.Equal(missing, want) {
+		t.Errorf("missing sites %v, want %v", missing, want)
 	}
 }
 

@@ -150,6 +150,43 @@ func overlaid(e instrument.Embedding) []string {
 	return names
 }
 
+func checkOutcomes(t *testing.T, candidates []instrument.Candidate, e instrument.Embedding) {
+	t.Helper()
+	if len(e.Failures) > 0 {
+		t.Fatalf("unexpected embedding failures: %v", e.Failures)
+	}
+	remaining := map[identity.Fields]bool{}
+	for _, candidate := range candidates {
+		f := candidate.Key().Fields()
+		if remaining[f] {
+			t.Fatalf("duplicate candidate: %v", f)
+		}
+		remaining[f] = true
+	}
+	for _, guard := range e.Guards {
+		if !remaining[guard.Fields()] {
+			t.Fatalf("unknown or repeated guard: %s", describe(guard))
+		}
+		delete(remaining, guard.Fields())
+	}
+	for _, skip := range e.Skips {
+		var matches []identity.Fields
+		for f := range remaining {
+			if f.File == skip.File && f.Start == skip.Start && f.End == skip.End &&
+				f.Operator == skip.Operator.String() && f.Variant == skip.Variant {
+				matches = append(matches, f)
+			}
+		}
+		if len(matches) != 1 {
+			t.Fatalf("skip %v matches %d remaining candidates", skip, len(matches))
+		}
+		delete(remaining, matches[0])
+	}
+	if len(remaining) > 0 {
+		t.Fatalf("candidates without a guard or skip: %v", slices.Collect(maps.Keys(remaining)))
+	}
+}
+
 func TestEveryMutantBehavesLikeItsPatchAndNoMutantLikeTheOriginal(t *testing.T) {
 	tree := copyTree(t, fixture)
 	work := t.TempDir()
@@ -173,9 +210,7 @@ func TestEveryMutantBehavesLikeItsPatchAndNoMutantLikeTheOriginal(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(e.Failures) > 0 {
-			t.Errorf("%s: failures %v", l.Package.ImportPath, e.Failures)
-		}
+		checkOutcomes(t, d.Candidates, e)
 		for _, s := range e.Skips {
 			skipped[fmt.Sprintf("%s:%d %s", s.File, s.Start.Line, s.Reason)] = true
 		}

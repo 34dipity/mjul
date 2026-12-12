@@ -44,7 +44,7 @@ func (e *LoadError) Unwrap() []error {
 }
 
 const loadMode = packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedDeps |
-	packages.NeedTypes | packages.NeedModule | packages.NeedForTest
+	packages.NeedTypes | packages.NeedModule | packages.NeedForTest | packages.NeedEmbedFiles | packages.NeedCompiledGoFiles
 
 func Load(ctx context.Context, c LoadConfig) ([]Loaded, error) {
 	if err := absolute(c.Dir); err != nil {
@@ -55,8 +55,12 @@ func Load(ctx context.Context, c LoadConfig) ([]Loaded, error) {
 	if err != nil {
 		return nil, &LoadError{Errors: []error{err}}
 	}
+	embedded := map[string]bool{}
 	var failures []error
 	packages.Visit(roots, nil, func(p *packages.Package) {
+		for _, path := range p.EmbedFiles {
+			embedded[path] = true
+		}
 		for _, e := range p.Errors {
 			failures = append(failures, e)
 		}
@@ -81,6 +85,11 @@ func Load(ctx context.Context, c LoadConfig) ([]Loaded, error) {
 		l, err := load(p, tests[p.PkgPath])
 		if err != nil {
 			return nil, err
+		}
+		for i, path := range p.GoFiles {
+			if embedded[path] {
+				l.Package.Embedded = append(l.Package.Embedded, l.Package.Files[i].Path)
+			}
 		}
 		loaded = append(loaded, l)
 	}
@@ -127,8 +136,16 @@ func load(p *packages.Package, tests []string) (Loaded, error) {
 	for path, dep := range p.Imports {
 		imports[path] = dep.Types
 	}
+	var cgo *types.Package
+	if p.Types != nil && slices.ContainsFunc(p.GoFiles, func(name string) bool {
+		return !slices.Contains(p.CompiledGoFiles, name)
+	}) {
+		cgo = instrument.CgoBindings(p.Types)
+		imports["C"] = cgo
+	}
 	return Loaded{
 		Package: instrument.Package{
+			Cgo:            cgo,
 			Module:         p.Module.Path,
 			ImportPath:     p.PkgPath,
 			GoVersion:      languageVersion(p.Module.GoVersion),
