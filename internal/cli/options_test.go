@@ -14,6 +14,19 @@ import (
 	"github.com/P4suta/mjul/internal/core/catalog"
 )
 
+func TestMain(m *testing.M) {
+	keys, err := exec.Command("git", "rev-parse", "--local-env-vars").Output()
+	if err != nil {
+		panic(err)
+	}
+	for key := range strings.FieldsSeq(string(keys)) {
+		if err := os.Unsetenv(key); err != nil {
+			panic(err)
+		}
+	}
+	m.Run()
+}
+
 func TestConfigurationIsStrictAndFlagsWin(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "mjul.toml")
@@ -119,6 +132,25 @@ func TestReproductionKeepsTheTestEnvironmentAndMeasuresAgain(t *testing.T) {
 	if rerun.Limit != original.Limit || rerun.Memory != original.Memory || rerun.CopyRoot != original.CopyRoot || rerun.PackageTests != original.PackageTests || rerun.Workers != original.Workers ||
 		!slices.Equal(rerun.Patterns, original.Patterns) || !slices.Equal(rerun.TestArgs, original.TestArgs) || !rerun.NoCache || rerun.Resume {
 		t.Fatalf("reproduction changed the execution settings: %q", original.Reproduce)
+	}
+}
+
+func TestSinceDoesNotWriteToTheRepositoryThatInvokedTheHook(t *testing.T) {
+	outer := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const fixture = "TestSinceUsesRelativeChangedLinesAndUntrackedFiles"
+	cmd := exec.CommandContext(t.Context(), exe, "-test.v", "-test.run=^"+fixture+"$")
+	cmd.Env = append(os.Environ(), "GIT_DIR="+filepath.Join(outer, ".git"),
+		"GIT_WORK_TREE="+outer, "GIT_INDEX_FILE="+filepath.Join(outer, "index"))
+	output, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "--- PASS: "+fixture) {
+		t.Errorf("Git fixture failed under the hook environment: %v\n%s", err, output)
+	}
+	if files, err := os.ReadDir(outer); err != nil || len(files) != 0 {
+		t.Errorf("the fixture changed the hook repository: %v, %v", files, err)
 	}
 }
 

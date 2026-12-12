@@ -14,6 +14,19 @@ import (
 	"testing"
 )
 
+func TestMain(m *testing.M) {
+	keys, err := exec.Command("git", "rev-parse", "--local-env-vars").Output()
+	if err != nil {
+		panic(err)
+	}
+	for key := range strings.FieldsSeq(string(keys)) {
+		if err := os.Unsetenv(key); err != nil {
+			panic(err)
+		}
+	}
+	m.Run()
+}
+
 func TestToolReadsItsInvocationEnvironmentAndPreservesTheExitStatus(t *testing.T) {
 	dir := t.TempDir()
 	env := []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=mjul.example", "GIT_CONFIG_VALUE_0=from environment"}

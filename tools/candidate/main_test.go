@@ -21,6 +21,19 @@ import (
 	"golang.org/x/mod/module"
 )
 
+func TestMain(m *testing.M) {
+	keys, err := exec.Command("git", "rev-parse", "--local-env-vars").Output()
+	if err != nil {
+		panic(err)
+	}
+	for key := range strings.FieldsSeq(string(keys)) {
+		if err := os.Unsetenv(key); err != nil {
+			panic(err)
+		}
+	}
+	m.Run()
+}
+
 func TestModuleProxyRejectsMissingInputsAndAnUnwritableDestination(t *testing.T) {
 	root := t.TempDir()
 	t.Chdir(root)
