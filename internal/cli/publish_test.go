@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,10 @@ func TestReportWritersShareOneLockAndReleaseItOnFailure(t *testing.T) {
 	files := map[string][]byte{"report.json": []byte("current")}
 	if err := publishReports(dir, files, false); err == nil || !strings.Contains(err.Error(), "lock ") {
 		t.Errorf("a second publisher did not report the lock: %v", err)
+	}
+	var diag strings.Builder
+	if code := Execute(t.Context(), dir, []string{"report"}, io.Discard, &diag); code != 5 || !strings.Contains(diag.String(), "lock ") {
+		t.Errorf("report read the missing input before locking: %d, %s", code, diag.String())
 	}
 	if err := lock.Close(); err != nil {
 		t.Fatal(err)

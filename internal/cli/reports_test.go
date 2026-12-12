@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/P4suta/mjul/internal/core/identity"
@@ -323,6 +324,113 @@ func TestCommandDiagnosticsStayOnTheSelectedStream(t *testing.T) {
 	}
 }
 
+type comparisonWrite func()
+
+func (publish comparisonWrite) Write(data []byte) (int, error) {
+	publish()
+	return len(data), nil
+}
+
+func TestAddingFormatsCannotReplaceAConcurrentReport(t *testing.T) {
+	dir := t.TempDir()
+	r := report.Report{SchemaVersion: 1, Shard: "1/1", Threshold: "0.00%", Outcome: "passed", Files: map[string]string{}, Selection: []string{}, Mutants: []report.Mutant{}}
+	if err := writeReports(dir, outputOptions{Formats: []string{"markdown"}}, r, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	r.Inputs = "second"
+	var other error
+	duringComparison := comparisonWrite(func() {
+		other = writeReports(dir, outputOptions{Formats: []string{"html"}}, r, io.Discard)
+	})
+	var diag bytes.Buffer
+	code := Execute(t.Context(), dir, []string{"report", "--format", "stryker", "--compare", nativeFile}, duringComparison, &diag)
+	if code != 0 || other == nil || !strings.Contains(other.Error(), "lock ") {
+		t.Fatalf("report returned %d (%s), concurrent write returned %v", code, diag.String(), other)
+	}
+	current, err := readReport(dir, nativeFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Inputs != "" {
+		t.Fatalf("the concurrent report replaced the input with %q", current.Inputs)
+	}
+	for _, name := range []string{"summary.md", "stryker.json"} {
+		if _, err := os.Stat(filepath.Join(dir, "mjul-report", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "mjul-report", "index.html")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("concurrent report left an HTML projection: %v", err)
+	}
+}
+
+func TestNativeDestinationRequiresTheReportDirectoryAndName(t *testing.T) {
+	dir := t.TempDir()
+	path, err := reportDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native := filepath.Join(path, "report.json")
+	other := filepath.Join(dir, "report.json")
+	for _, file := range []string{native, other} {
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !sameEntryIgnoringCase(native, native) {
+		t.Fatal("the report has only one directory entry")
+	}
+	folded := filepath.Join(path, "REPORT.JSON")
+	_, err = os.Lstat(folded)
+	caseInsensitive := err == nil
+	if errors.Is(err, os.ErrNotExist) {
+		if nativeDestination(dir, folded) || sameEntryIgnoringCase(native, folded) {
+			t.Fatal("missing, differently named file matched the native report")
+		}
+		if err := os.Link(native, folded); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if nativeDestination(t.TempDir(), native) {
+		t.Fatal("missing report directory matched another directory")
+	}
+	for file, want := range map[string]bool{
+		native:                               true,
+		folded:                               caseInsensitive,
+		other:                                false,
+		filepath.Join(path, "separate.json"): false,
+		filepath.Join(dir, "absent", "report.json"): false,
+	} {
+		if got := nativeDestination(dir, file); got != want {
+			t.Errorf("nativeDestination(%q) = %v, want %v", file, got, want)
+		}
+	}
+}
+
+func TestMergeThroughDirectoryAliasRetiresPreviousProjections(t *testing.T) {
+	dir := t.TempDir()
+	r := report.Report{SchemaVersion: 1, Shard: "1/1", Threshold: "0.00%", Outcome: "passed", Files: map[string]string{}, Selection: []string{}, Mutants: []report.Mutant{}}
+	if err := writeReports(dir, outputOptions{Formats: []string{"html"}}, r, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "mjul-report")
+	alias := filepath.Join(dir, "alias")
+	const privilegeNotHeld = syscall.Errno(1314)
+	if err := os.Symlink(target, alias); err != nil {
+		if runtime.GOOS == "windows" && (errors.Is(err, os.ErrPermission) || errors.Is(err, privilegeNotHeld)) {
+			t.Skipf("symbolic links require permission: %v", err)
+		}
+		t.Fatal(err)
+	}
+	var diag bytes.Buffer
+	if code := Execute(t.Context(), dir, []string{"merge", "--output", filepath.Join(alias, "report.json"), nativeFile}, io.Discard, &diag); code != 0 {
+		t.Fatalf("merge returned %d: %s", code, diag.String())
+	}
+	if _, err := os.Lstat(filepath.Join(target, "index.html")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("obsolete projection after merge: %v", err)
+	}
+}
+
 func TestReportPublicationRetiresOnlyPreviousProjections(t *testing.T) {
 	dir := t.TempDir()
 	r := report.Report{SchemaVersion: 1, Shard: "1/1", Threshold: "0.00%", Outcome: "passed", Files: map[string]string{}, Selection: []string{}, Mutants: []report.Mutant{}}
@@ -368,7 +476,8 @@ func TestReportPublicationRetiresOnlyPreviousProjections(t *testing.T) {
 			t.Errorf("unrelated file %q changed: %q, %v", name, data, err)
 		}
 	}
-	if code := Execute(t.Context(), dir, []string{"merge", nativeFile}, io.Discard, io.Discard); code != 0 {
+	alias := path + filepath.FromSlash("/.//report.json")
+	if code := Execute(t.Context(), dir, []string{"merge", "--output", alias, nativeFile}, io.Discard, io.Discard); code != 0 {
 		t.Fatalf("publishing a merged report exited %d", code)
 	}
 	if _, err := os.Lstat(filepath.Join(path, "stryker.json")); !errors.Is(err, os.ErrNotExist) {

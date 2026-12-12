@@ -22,9 +22,49 @@ const nativeFile = "mjul-report/report.json"
 
 func absolute(dir, name string) string {
 	if filepath.IsAbs(name) {
-		return name
+		return filepath.Clean(name)
 	}
 	return filepath.Join(dir, filepath.FromSlash(name))
+}
+
+func nativeDestination(dir, file string) bool {
+	native := absolute(dir, nativeFile)
+	if file == native {
+		return true
+	}
+	name, want := filepath.Base(file), filepath.Base(native)
+	if !strings.EqualFold(name, want) {
+		return false
+	}
+	parent, err := os.Stat(filepath.Dir(file))
+	if err != nil {
+		return false
+	}
+	target, err := os.Stat(filepath.Dir(native))
+	if err != nil || !os.SameFile(parent, target) {
+		return false
+	}
+	return name == want || sameEntryIgnoringCase(file, native)
+}
+
+func sameEntryIgnoringCase(file, native string) bool {
+	if _, err := os.Lstat(file); err != nil {
+		return false
+	}
+	if _, err := os.Lstat(native); err != nil {
+		return false
+	}
+	entries, err := os.ReadDir(filepath.Dir(native))
+	if err != nil {
+		return false
+	}
+	matches := 0
+	for _, entry := range entries {
+		if strings.EqualFold(entry.Name(), filepath.Base(native)) {
+			matches++
+		}
+	}
+	return matches == 1
 }
 
 func readReport(dir, path string) (report.Report, error) {
@@ -85,7 +125,7 @@ func savedCommand(dir string, args []string, out io.Writer) (outcome.Outcome, er
 			return outcome.ToolFailure, err
 		}
 		file := absolute(dir, output)
-		if file == absolute(dir, nativeFile) {
+		if nativeDestination(dir, file) {
 			err = publishReports(dir, map[string][]byte{formatFiles["native"]: data}, false)
 		} else {
 			err = storage.Write(file, data, 0o644)
@@ -98,28 +138,35 @@ func savedCommand(dir string, args []string, out io.Writer) (outcome.Outcome, er
 		}
 		return outcome.Passed, nil
 	}
-	if command == "report" && f.NArg() != 0 {
-		return outcome.UsageError, errors.New("report takes options only")
+	if command == "report" {
+		if f.NArg() != 0 {
+			return outcome.UsageError, errors.New("report takes options only")
+		}
+		err := withReportLock(dir, func(locked string) error {
+			r, err := readReport(dir, path)
+			if err != nil {
+				return err
+			}
+			if err := opts.loadComparison(dir); err != nil {
+				return err
+			}
+			opts.extend = true
+			if err := writeLockedReports(dir, locked, opts, r, out); err != nil {
+				return err
+			}
+			return printSummary(out, r)
+		})
+		if err != nil {
+			return outcome.ToolFailure, err
+		}
+		return outcome.Passed, nil
 	}
-	if command != "report" && f.NArg() != 1 {
+	if f.NArg() != 1 {
 		return outcome.UsageError, fmt.Errorf("usage: mjul %s <mutant-id>", command)
 	}
 	r, err := readReport(dir, path)
 	if err != nil {
 		return outcome.ToolFailure, err
-	}
-	if command == "report" {
-		if err := opts.loadComparison(dir); err != nil {
-			return outcome.ToolFailure, err
-		}
-		opts.extend = true
-		if err := writeReports(dir, opts, r, out); err != nil {
-			return outcome.ToolFailure, err
-		}
-		if err := printSummary(out, r); err != nil {
-			return outcome.ToolFailure, err
-		}
-		return outcome.Passed, nil
 	}
 	for _, m := range r.Mutants {
 		if m.ID != f.Arg(0) {
@@ -196,6 +243,12 @@ func annotationPrefix(dir string) string {
 }
 
 func writeReports(dir string, opts outputOptions, r report.Report, out io.Writer) error {
+	return withReportLock(dir, func(locked string) error {
+		return writeLockedReports(dir, locked, opts, r, out)
+	})
+}
+
+func writeLockedReports(dir, locked string, opts outputOptions, r report.Report, out io.Writer) error {
 	if opts.previous != nil {
 		if err := compare(out, *opts.previous, r); err != nil {
 			return err
@@ -222,7 +275,7 @@ func writeReports(dir string, opts outputOptions, r report.Report, out io.Writer
 		}
 		files[formatFiles[format]] = data
 	}
-	if err := publishReports(dir, files, opts.extend); err != nil {
+	if err := replaceReports(locked, files, opts.extend, os.Rename); err != nil {
 		return err
 	}
 	if annotations != nil {

@@ -15,7 +15,13 @@ import (
 
 const projectionList = ".mjul-formats"
 
-func publishReports(dir string, files map[string][]byte, extend bool) (err error) {
+func publishReports(dir string, files map[string][]byte, extend bool) error {
+	return withReportLock(dir, func(path string) error {
+		return replaceReports(path, files, extend, os.Rename)
+	})
+}
+
+func withReportLock(dir string, publish func(string) error) (err error) {
 	path, err := reportDirectory(dir)
 	if err != nil {
 		return err
@@ -25,7 +31,7 @@ func publishReports(dir string, files map[string][]byte, extend bool) (err error
 		return err
 	}
 	defer func() { err = errors.Join(err, lock.Close()) }()
-	return replaceReports(path, files, extend, os.Rename)
+	return publish(path)
 }
 
 func regularReportFile(path string) (bool, error) {

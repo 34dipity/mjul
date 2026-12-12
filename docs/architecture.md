@@ -288,6 +288,7 @@ It writes the native JSON report, whose schema lives in `schema/`, and the Stryk
 On request it also writes HTML, Markdown, SARIF, and GitHub Actions annotations.
 The CLI validates the comparison report before it measures any mutations.
 All writers to the default destination take a second lock in `mjul-report`.
+`mjul report` acquires the lock before reading the native report and holds it until it finishes adding formats.
 A writer prepares a replacement set in a private directory, moves aside the previous files, publishes the requested projections, and renames the native report into place last.
 A failed replacement restores the previous files.
 A forced exit can leave an incomplete set, so readers should wait for the command to finish before collecting the reports.
