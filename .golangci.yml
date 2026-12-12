@@ -1,0 +1,68 @@
+version: "2"
+
+run:
+  relative-path-mode: wd
+  tests: true
+
+linters:
+  default: standard
+  enable:
+    - depguard
+    - errorlint
+    - exhaustive
+    - forbidigo
+    - gocritic
+    - misspell
+    - nolintlint
+    - unconvert
+    - unparam
+    - usestdlibvars
+  settings:
+    depguard:
+      rules:
+        pure:
+          files:
+            - "**/internal/core/**"
+            - "**/internal/instrument/**"
+          deny:
+            - pkg: os
+              desc: a pure package receives files and the environment as values from an adapter
+            - pkg: net
+              desc: a pure package never reaches the network
+            - pkg: syscall
+              desc: a pure package makes no system calls
+            - pkg: io/ioutil
+              desc: a pure package reads no files
+            - pkg: log
+              desc: a pure package returns what happened instead of logging it
+            - pkg: flag
+              desc: a pure package receives parsed options
+            - pkg: math/rand
+              desc: a pure package receives randomness as a value
+            - pkg: golang.org/x/tools/go/packages
+              desc: loading packages starts the go command, which belongs in an adapter
+            - pkg: github.com/P4suta/mjul/internal/adapter
+              desc: a pure package depends on ports, never on adapters
+            - pkg: github.com/P4suta/mjul/internal/campaign
+              desc: a pure package never sequences effects
+    errcheck:
+      check-type-assertions: true
+    exhaustive:
+      default-signifies-exhaustive: false
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^time\.(Now|Since|Until|Sleep|After|AfterFunc|Tick|NewTimer|NewTicker)$
+          msg: a pure package receives the time as a value
+        - pattern: ^fmt\.(Print|Printf|Println)$
+          msg: a pure package returns text instead of printing it
+        - pattern: ^(print|println|panic)$
+          msg: a pure package returns an error instead of panicking or printing
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+  exclusions:
+    rules:
+      - path-except: (^|/)internal/(core|instrument)/
+        linters:
+          - forbidigo

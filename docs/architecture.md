@@ -1,0 +1,179 @@
+# Architecture
+
+This document describes the intended design of mjul, a mutation testing tool for Go modules.
+No product code exists yet, so every behavior here is a design commitment unless a section says that it is implemented.
+The records under `docs/adr/` explain the main decisions, and later work rewrites this document in place.
+
+Six throwaway experiments outside the repository tested the design on 2026-12-12, on macOS arm64 with Go 1.27.5.
+Each measured result names its experiment.
+A sentence that names a source reports a reading that no experiment has checked, and the remaining sentences state the design.
+The final section lists the assumptions that remain unverified and the work that checks each of them.
+
+## Product contract
+
+The user runs `mjul run` in the root of a Go module or workspace.
+mjul builds an instrumented test binary for each package once, runs every test without an active mutant, and then runs each mutant in a fresh process with the tests that reached it.
+It never writes to the project.
+It writes only below its work directory in the user cache directory and inside the report directory `mjul-report`, which it creates with a `.gitignore` that holds `*`.
+The tests stay ordinary `go test` tests, and the project gains no dependency, import, or configuration file.
+
+The soundness contract has three parts.
+Neutrality means that the instrumented binary with no active mutant reports the same test results as the plain binary.
+Fidelity means that the binary with mutant `k` active reaches the same verdict as the source with exactly the textual patch of `k`, built and tested normally.
+Validity means that a candidate that doesn't type-check never reaches the build, and the report records it with its reason.
+
+A run completes when the baseline passes and every selected mutant has a terminal verdict.
+A verdict that the run can't support with an activation witness is `Inconclusive`, never `Killed` or `Survived`.
+
+## Verdicts and the score
+
+The verdicts form a closed vocabulary.
+
+| Verdict | Meaning | Stryker status | Score |
+| --- | --- | --- | --- |
+| `Killed` | The witness exists and a reaching test failed | `Killed` | detected |
+| `Timeout` | The run exceeded its limit, and a rerun with twice the limit did too | `Timeout` | detected |
+| `RuntimeError` | The binary failed before any test ran, or exceeded its memory limit | `RuntimeError` | detected |
+| `Survived` | The witness exists and every reaching test passed | `Survived` | undetected |
+| `NoCoverage` | No test reached the mutant in the baseline | `NoCoverage` | undetected |
+| `CompileError` | Type checking or compilation rejected the candidate | `CompileError` | excluded |
+| `Ignored` | A suppression directive or the configuration excluded the mutant | `Ignored` | excluded |
+| `Inconclusive` | A reached mutant left no witness, or a rerun contradicted the first run | `Ignored` with a reason | excluded |
+
+The mutation score is the number of detected mutants divided by the number of detected and undetected mutants.
+That definition equals the score that a viewer of the Stryker report computes from the same mutants.
+The covered score divides the detected mutants by the detected and surviving mutants.
+`--min-score` applies to the mutation score.
+
+## Pipeline
+
+```text
+lock → discover → stage → instrument → build → baseline → select → execute → report
+```
+
+### Lock and work directory
+
+The work directory is `<user cache directory>/mjul/<root key>`, where the root key is the first 16 hexadecimal digits of the SHA-256 digest of the canonical project root.
+A run holds an exclusive advisory lock on that directory until it exits.
+The stable path keeps the compiler's action identifiers stable between runs, as the stage section explains.
+
+### Discover
+
+Discovery loads the packages of the selected patterns with `golang.org/x/tools/go/packages`, with syntax and type information.
+The operator catalog walks each non-test Go file and yields candidates and skipped regions, each with a reason.
+A file that carries the generated-code header of the Go command, a file outside the main modules, and every `_test.go` file yield no candidate.
+
+### Stage
+
+The build happens in a copy of the project at the stable path `<work>/tree`.
+Experiment 2 built a test binary from the original tree with an overlay and ran it from a private copy.
+A test that located its source through `runtime.Caller` then wrote a file into the original tree, so a build that reads the original tree can't keep the contract.
+
+The copy mirrors every directory that the build reads by relative path: the main modules, the targets of relative `replace` directives, and the modules of a `go.work` file.
+The copy keeps their relative layout below the deepest common ancestor, and it excludes `.git` and the report directory.
+In experiment 2, a copy of the module root alone failed `go test` with `replace example.com/dep => ../dep`.
+A copy that mirrored the replace target passed, and so did a `//go:embed` file and a relative symbolic link from the module into the replace target.
+`--copy-root` widens the copy to a given directory for tests that read files outside every module.
+
+In experiment 3, `go test -c` for a package of 341 tests took 1.92 s the first time and 0.26 s when repeated at the same path.
+From a second copy with identical content at another path, it took 0.70 s, because the compiler hashes each package's directory into its action identifier.
+A stable path is thus worth the work directory's fixed name.
+
+Each worker runs its tests in its own copy, `<work>/run/<worker>`, which it clones from the staged tree.
+The worker records the size, mode, and modification time of every entry after cloning, and after each mutant it restores every entry that changed.
+On APFS the copies use `clonefile`, on Linux they use reflinks where the file system supports them, and elsewhere they fall back to plain copies.
+
+### Instrument
+
+The instrumenter embeds every candidate of a package as a mutant schema behind a guard.
+It writes the rewritten files into `<work>/overlay` and lists them in an overlay file for the `-overlay` flag of the Go command, so the staged tree itself stays byte-identical to the project.
+Each package also gets one generated runtime file, which defines the guard and the helper functions under names that the package's scope doesn't use.
+
+The guard is `mjulOn(i)`, where `i` indexes the package's table of mutant identifiers.
+On its first call, the runtime reads two environment variables.
+`MJUL_ACTIVE` names the active mutant's identifier.
+`MJUL_TRACE` names a directory in which a guard creates an empty file named after its identifier when the guard first runs.
+With no active mutant, every guard that runs creates its file, and the files form the run's reached set.
+With an active mutant, only the active guard creates its file, and that file is the activation witness.
+A guard that can't create its file panics, so a broken trace never looks like an unreached mutant.
+
+In experiment 1, an overlay replaced a source file and added the runtime file, which didn't exist on disk, and `go test -c -vet=off -overlay` built the binary.
+A manifest of the size, mode, and modification time of every file in the module was identical before and after the build.
+A baseline run left one file for each of the 11 guards, and each run with an active mutant left exactly its own witness.
+A test whose 64 goroutines evaluated the same guards at once left exactly one file per guard and no error.
+A guard in a package-level variable's initializer ran in every test process, so every test reaches it.
+
+### Schemata forms
+
+A switch evaluates each operand exactly once and in the order that the source does.
+Arithmetic, bitwise, shift, and ordered comparison operators become calls of generic helpers, such as `mjulAddSub(mjulOn(i), a, b)`, whose type parameters the compiler infers.
+Inference names no type, so a named type, an unexported type of another package, and an untyped constant operand all work.
+In experiment 1, such helpers compiled for `int`, for a named integer type, for an unexported struct's field, and for untyped constants in a package-level map literal.
+
+An equality swap and a condition negation compare the original result with the guard, as in `(a == b) != mjulOn(i)`, which works for every comparable operand.
+In experiment 4, a generic equality helper failed for an interface and a concrete pointer, and for a function compared with `nil`, while the comparison form compiled.
+A condition of a named boolean type uses the generic `mjulNot[B ~bool]`, since the comparison form failed there with mismatched types.
+A swap of `&&` and `||` becomes `mjulOn(i) && (a || b) || !mjulOn(i) && (a && b)`, which keeps short-circuit evaluation.
+Statement deletion, increment swaps, and assignment operator swaps become `if mjulOn(i) { mutated } else { original }`.
+A return replacement becomes `if mjulOn(i) { return zero values } else { original return }` when every result type has a zero value that the file can spell.
+The generic forms need the language version 1.21 or later, and a file of an older language version skips them with a recorded reason.
+
+The instrumenter type-checks every rewritten package with `go/types` before the build.
+Each type error lies at a guard's site, so the instrumenter drops that guard's candidate as `CompileError` and checks again until the package has no error.
+Experiment 4 printed the compiler's messages for the failed forms, and the compiler's type checker is the source of `go/types`, so the two agree on such errors.
+
+### Build
+
+The build compiles `cmd/test2json` of the user's toolchain once into the work directory.
+It then runs one `go test -c -vet=off -overlay=<file> -o <work>/bin/` over every package with tests in the main modules, with the user's build tags.
+A compilation error that the type check missed maps to a guard by its position, drops that candidate, and rebuilds only the affected packages.
+
+### Baseline
+
+The baseline runs each test binary once as a whole with tracing on, and then each top-level test alone with its own trace directory.
+Every run must pass, and the per-test runs give each test's reached set and duration.
+A mutant that the whole run reached but no single test did gets the whole binary as its test set.
+In experiment 5, a package of 341 tests took 6.37 s as one run and 8.61 s as 341 serial single-test runs.
+
+Every run goes through the compiled `test2json`, which reports each test's outcome.
+In experiment 6, a launch through `go tool test2json` took 54.6 ms, a launch through the compiled `test2json` took 7.5 ms, and the bare binary took 3.6 ms.
+
+### Select
+
+Selection applies the operator profile, the operator and file filters, the changed lines of `--since`, the suppression directives and settings, and the shard.
+A suppression without a reason, and a suppression that matches no mutant, end the run with a usage error.
+
+### Execute
+
+A pool of workers runs the selected mutants.
+For each mutant, a worker runs every binary that reached it with `-test.run` restricted to the reaching tests, fastest first, and `-test.failfast`.
+The run sets `MJUL_ACTIVE` and a fresh `MJUL_TRACE`, uses the worker's copy of the package directory as its working directory, and stops at the first failing binary.
+The time limit derives from the reaching tests' baseline durations, and a memory limit bounds each process.
+A process that exceeds a limit ends with its whole process tree, through a process group on POSIX systems and a job object on Windows.
+Each verdict goes to a journal, so an interrupted run resumes from it when its inputs haven't changed.
+
+### Report
+
+The report stage prints a terminal summary that starts with the surviving mutants and their diffs.
+It writes the native JSON report, whose schema lives in `schema/`, and the Stryker report.
+On request it also writes HTML, Markdown, SARIF, and GitHub Actions annotations.
+
+## Mutant identity
+
+A mutant's identifier is 16 lowercase hexadecimal digits, the first eight bytes of a SHA-256 digest.
+The digest covers the netstring encoding of nine fields: the module-relative path with `/` separators, the start line and column, the end line and column, the operator, the variant, the original text, and the replacement text.
+A netstring is a field's decimal length in bytes, a colon, the bytes, and a comma, so no two lists of fields share an encoding.
+
+## Code structure
+
+The decisions live in a pure core under `internal/core`, which imports no package that touches the file system, processes, the clock, or the environment.
+Adapters under `internal/adapter` perform those effects, and `internal/campaign` sequences them.
+The instrumenter under `internal/instrument` is a pure function from source bytes and type information to rewritten bytes and a manifest.
+A lint rule refuses an effectful import in the core.
+
+## Unverified assumptions
+
+- A `go.work` file whose modules lie outside the project root, nested modules, and `vendor/` haven't been staged yet; the stage tests cover them before the stage section counts as implemented.
+- Process tree termination and the memory limit haven't been measured on any platform; the process adapter's contract tests on Linux, macOS, and Windows check them.
+- The share of candidates that survive type checking on real code is unknown; the validity suite measures it over the fixture corpus and over one public module.
+- Windows paths in overlay files and `clonefile` fallbacks are untested; the release gate's Windows end-to-end tests check them.

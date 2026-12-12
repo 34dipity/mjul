@@ -1,0 +1,14 @@
+version = 1
+
+[policy]
+mode = "conservative"
+
+[style]
+wrap = "sentence"
+
+[files]
+exclude = ["tools/gates/testdata/comments/rejected/**"]
+
+[[overrides]]
+paths = ["README.md"]
+keep_regex = ['^# No release and no command-line interface exist yet\.$']

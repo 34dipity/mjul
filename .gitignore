@@ -1,0 +1,5 @@
+/mjul-report/
+/dist/
+*.test
+*.out
+mise.local.toml

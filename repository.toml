@@ -1,0 +1,6 @@
+name = "mjul"
+summary = "Mutation testing for Go that builds each test binary once and never writes to your project"
+install = "# No release and no command-line interface exist yet."
+usage = "# No release and no command-line interface exist yet."
+copyright = "Yasunobu"
+license = "MIT OR Apache-2.0"

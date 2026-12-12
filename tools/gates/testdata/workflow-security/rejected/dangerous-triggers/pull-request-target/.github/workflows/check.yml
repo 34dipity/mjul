@@ -1,0 +1,20 @@
+name: greet
+
+on:
+  pull_request_target:
+
+permissions: {}
+
+concurrency:
+  group: greet-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  greet:
+    name: greet
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - run: echo greeted
