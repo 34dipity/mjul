@@ -274,8 +274,25 @@ func TestPrepareRejectsPathsWithoutACommonBase(t *testing.T) {
 		t.Error("captured inputs outside the layout")
 	}
 	s := Stage{WorkDir: filepath.Join(t.TempDir(), "missing"), Tree: t.TempDir()}
-	if err := s.prepare(layout{base: base, dir: base}); !errors.Is(err, os.ErrNotExist) || s.session != "" {
-		t.Errorf("session %q, %v", s.session, err)
+	_, readErr := os.ReadDir(s.WorkDir)
+	var want, got *os.PathError
+	if !errors.As(readErr, &want) {
+		t.Fatal("expected a missing directory")
+	}
+	err := s.prepare(layout{base: base, dir: base})
+	if !errors.Is(err, os.ErrNotExist) || !errors.As(err, &got) || got.Op != want.Op || got.Path != want.Path || s.session != "" {
+		t.Errorf("session %q returned %v, want %v", s.session, err, readErr)
+	}
+}
+
+func TestCaptureRefusesAnAbsoluteLinkEvenToAnIncludedFile(t *testing.T) {
+	dir := sourceDir(t)
+	input := sourceFile(t, dir, "fixture", "source")
+	alias := filepath.Join(dir, "alias")
+	Symlink(t, input, alias)
+	_, err := capture(layout{dir: dir, base: dir, inputs: []string{dir}}, filepath.Join(t.TempDir(), "seed"))
+	if err == nil || !strings.Contains(err.Error(), "link "+alias+" points outside the copy") {
+		t.Errorf("absolute link to a project file: %v", err)
 	}
 }
 
@@ -368,6 +385,11 @@ func TestRestorePreservesTheFirstErrorInAReadOnlyParent(t *testing.T) {
 	if err := os.Mkdir(missing, 0o700); !errors.Is(err, os.ErrPermission) {
 		t.Skip("the process can create directories without write permission")
 	}
+	t.Chdir(t.TempDir())
+	stage := Stage{WorkDir: dir, Tree: t.TempDir()}
+	if err := stage.prepare(layout{base: dir, dir: dir}); !errors.Is(err, os.ErrPermission) || stage.session != "" {
+		t.Errorf("creating a session under a read-only parent: %q, %v", stage.session, err)
+	}
 	s := snapshot{".": {mode: os.ModeDir | 0o700}}
 	for _, tc := range []struct {
 		path, op string
@@ -441,5 +463,16 @@ func TestRestoreLinksReportsMissingRootsAndOccupiedNames(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(dir, "alias")); err != nil || string(got) != "reserved" {
 		t.Errorf("restoration changed an occupied path: %q, %v", got, err)
+	}
+}
+
+func TestSnapshotRefusesToCopyADevice(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Windows null device has no directory entry")
+	}
+	parent := filepath.Dir(os.DevNull)
+	l := layout{dir: parent, base: parent, inputs: []string{os.DevNull}}
+	if _, err := capture(l, filepath.Join(t.TempDir(), "seed")); err == nil || !strings.Contains(err.Error(), "cannot stage "+os.DevNull) {
+		t.Errorf("staging a device returned %v", err)
 	}
 }

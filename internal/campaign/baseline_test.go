@@ -76,11 +76,9 @@ func TestReachingTargetsIdentifyTheirPackageAndTest(t *testing.T) {
 
 func TestReachingTestsRunInDurationOrderBeforePackageConfirmation(t *testing.T) {
 	c, b := eventCampaign(t)
-	for _, name := range []string{"q", "r"} {
-		other := *b
-		other.pkg = name
-		c.binaries = append(c.binaries, &other)
-	}
+	other := *b
+	other.pkg = "q"
+	c.binaries = append(c.binaries, &other)
 	writeEvents(t, c, `
 for arg in "$@"; do
 	case "${arg}" in

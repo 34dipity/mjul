@@ -87,6 +87,21 @@ func helper(t *testing.T, mode string) process.Request {
 	}
 }
 
+func TestRunCommandBoundsOutputDrainAndRetainsTheExitStatus(t *testing.T) {
+	req := helper(t, "exit")
+	cmd := exec.Command(req.Program, req.Args...)
+	cmd.Dir, cmd.Env = req.Dir, req.Env
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	var failure *exec.ExitError
+	if err := process.RunCommand(t.Context(), cmd); !errors.As(err, &failure) || failure.ExitCode() != 1 {
+		t.Fatalf("command status: %v", err)
+	}
+	if cmd.WaitDelay <= 0 || cmd.WaitDelay > time.Second || !strings.Contains(output.String(), "test failure") {
+		t.Errorf("command drained output %q with wait delay %v", output.String(), cmd.WaitDelay)
+	}
+}
+
 func TestRunPreservesAnOrdinaryTestFailure(t *testing.T) {
 	r, err := process.Run(t.Context(), helper(t, "exit"))
 	if err != nil || r.Code != 1 || r.Timeout || r.Memory || !bytes.Contains(r.Output, []byte("test failure")) ||
@@ -210,6 +225,10 @@ func TestRunReturnsCancellationAsAnInterruption(t *testing.T) {
 	cancel()
 	req := helper(t, "timeout")
 	req.Program = filepath.Join(t.TempDir(), "absent-program")
+	cmd := exec.Command(req.Program)
+	if err := process.RunCommand(ctx, cmd); !errors.Is(err, context.Canceled) || cmd.Process != nil {
+		t.Errorf("canceled command returned %v with process %v", err, cmd.Process)
+	}
 	if _, err := process.Run(ctx, req); !errors.Is(err, context.Canceled) {
 		t.Errorf("interrupted run: %v", err)
 	}
