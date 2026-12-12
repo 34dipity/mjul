@@ -203,6 +203,15 @@ Applying it refuses a position outside the source and a span whose bytes differ 
 The rendered diff is one unified hunk with three lines of context, and it marks a missing final newline the way `git apply` expects.
 A property test checks every hunk against the source and the patched lines at its stated start.
 
+## Shards
+
+This section is implemented in `internal/core/shard`.
+
+`--shard i/n` keeps the mutants whose identifier, read as a big-endian unsigned integer, leaves the remainder `i - 1` when divided by `n`.
+The assignment depends on the identifier alone, so machines that discover the mutants in different orders still split them into disjoint shards that cover every mutant.
+A merge takes one part per shard, each with the whole selection and the results of its own mutants.
+It refuses parts with different counts or selections, a repeated or missing shard, a result outside its shard, and a mutant of a shard without a result.
+
 ## Code structure
 
 The decisions live in a pure core under `internal/core`, which imports no package that touches the file system, processes, the clock, or the environment.
