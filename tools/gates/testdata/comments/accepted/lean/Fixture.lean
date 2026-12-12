@@ -1,0 +1,1 @@
+def exampleText := "-- /- text -/"
