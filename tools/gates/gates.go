@@ -46,6 +46,8 @@ type gate struct {
 	name   string
 	covers func(path string) bool
 	check  func(env environment, paths []string) outcome
+
+	acceptsRepository bool
 }
 
 type step struct {
@@ -66,6 +68,7 @@ func allGates() []gate {
 		{name: "workflow-syntax", covers: isWorkflow, check: checkWorkflowSyntax},
 		{name: "workflow-security", covers: isWorkflowOrAction, check: checkWorkflowSecurity},
 		{name: "secrets", covers: anyFile, check: checkSecrets},
+		{name: "reference", check: checkReference, acceptsRepository: true},
 	}
 }
 

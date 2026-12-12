@@ -12,6 +12,7 @@ func TestParseCommandAcceptsEachCommand(t *testing.T) {
 	}{
 		{[]string{"check"}, command{kind: commandCheck}},
 		{[]string{"format"}, command{kind: commandFormat}},
+		{[]string{"generate"}, command{kind: commandGenerate}},
 		{[]string{"staged"}, command{kind: commandStaged}},
 		{[]string{"staged", "a.go", "docs/b.md"}, command{kind: commandStaged, paths: []string{"a.go", "docs/b.md"}}},
 		{[]string{"commit-message", ".git/COMMIT_EDITMSG"}, command{kind: commandCommitMessage, paths: []string{".git/COMMIT_EDITMSG"}}},
@@ -34,6 +35,7 @@ func TestParseCommandRefusesMalformedArguments(t *testing.T) {
 		{"lint"},
 		{"check", "extra"},
 		{"format", "extra"},
+		{"generate", "extra"},
 		{"commit-message"},
 		{"commit-message", "a", "b"},
 	}

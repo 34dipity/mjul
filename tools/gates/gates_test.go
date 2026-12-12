@@ -56,6 +56,13 @@ func TestEveryGateAcceptsItsAcceptedFixtures(t *testing.T) {
 	for _, g := range allGates() {
 		t.Run(g.name, func(t *testing.T) {
 			t.Parallel()
+			if g.acceptsRepository {
+				result := checkWhole(fixtureEnvironment(t, repositoryRoot(t)), g)
+				if result.failure != nil || len(result.findings) != 0 {
+					t.Fatalf("%s rejected the repository: %v %v", g.name, result.failure, result.findings)
+				}
+				return
+			}
 			dir := filepath.Join("testdata", g.name, "accepted")
 			for _, c := range subdirectories(t, dir) {
 				root, err := filepath.Abs(filepath.Join(dir, c))

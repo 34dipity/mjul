@@ -47,6 +47,26 @@ func (v Verdict) String() string {
 	return "Verdict(" + strconv.Itoa(int(v)) + ")"
 }
 
+func (v Verdict) Description() string {
+	switch v {
+	case Killed:
+		return "The witness exists, and a reaching test failed, the binary crashed, or it exceeded its memory limit"
+	case Timeout:
+		return "The run exceeded its time limit, and a rerun with twice the limit did too"
+	case Survived:
+		return "The witness exists, and every reaching test passed"
+	case NoCoverage:
+		return "No test reached the mutant in the baseline"
+	case CompileError:
+		return "Type checking or compilation rejected the candidate"
+	case Ignored:
+		return "A suppression directive or setting excluded the mutant"
+	case Inconclusive:
+		return "A reached mutant left no witness, or a rerun contradicted the first run"
+	}
+	return ""
+}
+
 func (v Verdict) StrykerStatus() string {
 	switch v {
 	case Killed, Timeout, Survived, NoCoverage, CompileError, Ignored:

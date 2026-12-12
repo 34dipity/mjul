@@ -39,6 +39,24 @@ func (o Outcome) ExitStatus() int {
 	return 5
 }
 
+func (o Outcome) Description() string {
+	switch o {
+	case Passed:
+		return "The run completed, and every threshold held"
+	case ThresholdMissed:
+		return "The run completed, and a threshold failed"
+	case UsageError:
+		return "The command line, the configuration, or a suppression is invalid"
+	case BaselineFailed:
+		return "The project's tests failed or didn't build without a mutant"
+	case Incomplete:
+		return "An interruption or an Inconclusive verdict left mutants without a conclusive verdict"
+	case ToolFailure:
+		return "mjul or its environment failed"
+	}
+	return ""
+}
+
 func (o Outcome) String() string {
 	switch o {
 	case Passed:
