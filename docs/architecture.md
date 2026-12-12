@@ -174,6 +174,14 @@ The parser compares each hunk with the lengths its header states, so a diff that
 After a file's first hunk, only another hunk or the next file section may follow, so an excess line that looks like a file header fails too.
 A mutant passes when its span holds a changed line.
 
+The suppressions live in `internal/core/suppress`.
+A directive is a line comment `//mjul:ignore <targets> <reason>`, where the targets are a comma-separated list of operators, `operator/variant` pairs, or `*` for every operator.
+mjul refuses any other comment that starts with `mjul:`, so a misspelled or block-comment directive can't pass unnoticed.
+The instrumenter decides which lines a directive covers, and a mutant falls under a directive when its span shares a line with them.
+A setting in the configuration names files by pattern or mutants by identifier, narrows file patterns to targets, and requires a reason.
+Each covered mutant becomes `Ignored` with the reason of the first rule that covers it, directives before settings.
+The check for unused rules runs over every candidate that discovery found, before the profile and the filters narrow them, so that `--since` doesn't make a rule look unused.
+
 ### Execute
 
 A pool of workers runs the selected mutants.
