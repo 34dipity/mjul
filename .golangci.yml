@@ -33,6 +33,8 @@ linters:
               desc: a pure package makes no system calls
             - pkg: io/ioutil
               desc: a pure package reads no files
+            - pkg: path/filepath
+              desc: a pure package names files with slash-separated paths through the path package on every platform
             - pkg: log
               desc: a pure package returns what happened instead of logging it
             - pkg: flag
