@@ -6,27 +6,26 @@ date: 2026-12-12
 
 ## Context
 
-A test can change directory and use the filename from `runtime.Caller` to find its sources.
-The Go compiler records the build directory in the binary.
+Tests can locate source files through the build paths that `runtime.Caller` records.
 
 ## Decision
 
-Assign each package binary to one worker before building it.
-Use the same stable private directory for its overlay build and every execution.
-Restore the worker's files between processes.
+Build each package binary in its worker's private copy and restore the files between processes.
+When a run loses its lock before cleanup, choose new paths keyed by the abandoned sessions.
 
 ## Alternatives
 
-One shared build directory makes writes through recorded filenames visible to other workers.
-Rewriting filenames as relative paths would change their meaning after a test changes directory.
+A shared tree exposes writes to other workers.
+Relative filenames change meaning when a test changes directories.
 
 ## Consequences
 
-Different workers can run in parallel.
-Runs of the same package binary share one worker and execute in sequence.
+Workers can run in parallel.
+Each worker runs its binaries in sequence.
+A surviving process keeps its original paths.
+The first build after a forced exit can miss the Go build cache.
 
 ## Confirmation
 
-The stage adapter's end-to-end test changes directory and writes beside an overlaid file through its recorded filename.
-It checks the private copy, original source, and restored state.
+The stage tests write beside an overlaid file, verify restoration, and check that recovery leaves interrupted workers untouched.
 Reconsider when Go supports resolving recorded filenames per process.

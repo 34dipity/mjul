@@ -159,7 +159,7 @@ func (s snapshot) restore(root string) error {
 			return err
 		}
 		e, ok := s[rel]
-		if !ok || e.mode.Type() != d.Type() {
+		if !ok || e.mode.Type() != d.Type() || d.Type() == fs.ModeSymlink {
 			if err := removeTree(path); err != nil {
 				return err
 			}
@@ -177,13 +177,21 @@ func (s snapshot) restore(root string) error {
 		return err
 	}
 	names := slices.Sorted(maps.Keys(s))
+	var links []string
 	for _, rel := range names {
 		e, path := s[rel], filepath.Join(root, rel)
 		if e.mode.IsDir() {
 			if err := os.MkdirAll(path, 0o700); err != nil {
 				return err
 			}
+		} else if e.mode.Type() == fs.ModeSymlink {
+			links = append(links, rel)
 		} else if err := e.restore(path); err != nil {
+			return err
+		}
+	}
+	if len(links) != 0 {
+		if err := s.restoreLinks(root, links); err != nil {
 			return err
 		}
 	}
@@ -198,25 +206,38 @@ func (s snapshot) restore(root string) error {
 	return nil
 }
 
+func (s snapshot) restoreLinks(dir string, links []string) (err error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	for len(links) != 0 {
+		pending := links[:0]
+		var missing error
+		for _, rel := range links {
+			target := s[rel].path
+			if _, err := root.Stat(filepath.Dir(rel) + string(filepath.Separator) + target); err != nil {
+				pending = append(pending, rel)
+				missing = fmt.Errorf("link %s to %s has no target in the copy, use --copy-root to include it: %w", rel, target, err)
+				continue
+			}
+			if err := os.Symlink(target, filepath.Join(dir, rel)); err != nil {
+				return err
+			}
+		}
+		if len(pending) == len(links) {
+			return missing
+		}
+		links = pending
+	}
+	return nil
+}
+
 func (e entry) restore(path string) error {
 	info, err := os.Lstat(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
-	}
-	if e.mode.Type() == fs.ModeSymlink {
-		if info != nil {
-			target, err := os.Readlink(path)
-			if err != nil {
-				return err
-			}
-			if target == e.path {
-				return nil
-			}
-			if err := os.Remove(path); err != nil {
-				return err
-			}
-		}
-		return os.Symlink(e.path, path)
 	}
 	if info != nil {
 		if info.Mode().Perm() == e.mode.Perm() && info.ModTime().Equal(e.mtime) {
@@ -224,7 +245,7 @@ func (e entry) restore(path string) error {
 			if err != nil && !errors.Is(err, os.ErrPermission) {
 				return err
 			}
-			if err == nil && sum == e.sum {
+			if err == nil && sum == e.sum && independentFile(path, info) {
 				return nil
 			}
 		}

@@ -8,11 +8,13 @@ import (
 	"slices"
 
 	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
 )
 
 type layout struct {
 	base, dir, workFile string
 	modules, inputs     []string
+	overrides           map[module.Version]bool
 }
 
 func contains(parent, name string) bool {
@@ -53,7 +55,7 @@ func localTarget(base, path string) (string, error) {
 
 func (l *layout) replacements(dir string, replacements []*modfile.Replace) error {
 	for _, r := range replacements {
-		if r.New.Version != "" {
+		if r.New.Version != "" || l.overrides[r.Old] || l.overrides[module.Version{Path: r.Old.Path}] {
 			continue
 		}
 		name, err := localTarget(dir, r.New.Path)
@@ -88,7 +90,14 @@ func (l *layout) workspace() error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return l.replacements(dir, work.Replace)
+	if err := l.replacements(dir, work.Replace); err != nil {
+		return err
+	}
+	l.overrides = make(map[module.Version]bool, len(work.Replace))
+	for _, r := range work.Replace {
+		l.overrides[r.Old] = true
+	}
+	return nil
 }
 
 func inspect(dir, goWork, copyRoot string) (layout, error) {

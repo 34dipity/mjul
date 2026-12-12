@@ -8,8 +8,20 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
+
+func Symlink(t *testing.T, target, link string) {
+	t.Helper()
+	const privilegeNotHeld = syscall.Errno(1314)
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" && (errors.Is(err, os.ErrPermission) || errors.Is(err, privilegeNotHeld)) {
+			t.Skipf("symbolic links require permission: %v", err)
+		}
+		t.Fatal(err)
+	}
+}
 
 func sourceDir(t *testing.T) string {
 	t.Helper()
@@ -109,9 +121,7 @@ func TestLayoutDistinguishesBlockedPathsFromAbsentFiles(t *testing.T) {
 		t.Errorf("unexpected error for a non-directory: %v", err)
 	}
 	work := sourceFile(t, root, "go.work", "go 1.24\nuse .\n")
-	if err := os.Symlink("go.work.sum", work+".sum"); err != nil {
-		t.Fatal(err)
-	}
+	Symlink(t, "go.work.sum", work+".sum")
 	if _, err := inspect(root, work, ""); err == nil || !strings.Contains(err.Error(), work+".sum") {
 		t.Errorf("lost the workspace checksum error: %v", err)
 	}
@@ -121,19 +131,12 @@ func TestStageRejectsAnAliasedModuleOrDanglingCacheBeforeCreatingFiles(t *testin
 	root := sourceDir(t)
 	sourceFile(t, root, "go.mod", "module example.org/test\n")
 	alias := filepath.Join(root, "alias")
-	if err := os.Symlink(".", alias); err != nil {
-		if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
-			t.Skipf("symbolic links require permission: %v", err)
-		}
-		t.Fatal(err)
-	}
+	Symlink(t, ".", alias)
 	if _, err := localTarget(root, "alias"); err == nil || !strings.Contains(err.Error(), strconv.Quote(alias)) {
 		t.Errorf("module alias accepted: %v", err)
 	}
 	cache := filepath.Join(sourceDir(t), "link")
-	if err := os.Symlink("missing", cache); err != nil {
-		t.Fatal(err)
-	}
+	Symlink(t, "missing", cache)
 	if path, err := resolveNewPath(filepath.Join(cache, "child")); path != "" || !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("resolved a dangling parent as %q, %v", path, err)
 	}

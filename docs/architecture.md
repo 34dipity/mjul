@@ -56,7 +56,9 @@ lock → stage → discover → instrument → build → baseline → select →
 ### Lock and work directory
 
 The work directory is `<user cache directory>/mjul/<root key>`, where the root key is the first 16 hexadecimal digits of the SHA-256 digest of the canonical project root.
-A run holds an exclusive advisory lock on that directory until it exits.
+A run holds an exclusive advisory lock on that directory through report publication.
+If a session directory remains after the lock is released, the next run places its tree and workers under a separate directory keyed by the abandoned sessions.
+A surviving process can continue to write to its own directory without changing the next run's files.
 The stable path keeps the compiler's action identifiers stable between runs, as the stage section explains.
 
 ### Discover
@@ -91,7 +93,10 @@ Experiment 2 built a test binary from the original tree with an overlay and ran 
 A test that located its source through `runtime.Caller` then wrote a file into the original tree, so a build that reads the original tree can't keep the contract.
 
 The copy mirrors every directory that the build reads by relative path: the main modules, the targets of relative `replace` directives, and the modules of a `go.work` file.
+Workspace replacements take precedence over module replacements for the same module and version.
 The copy keeps their relative layout below the deepest common ancestor, and it excludes `.git` and the report directory.
+The worker restores each symbolic link after its target exists inside the private tree.
+It separates hard links between fixtures before the next invocation.
 In experiment 2, a copy of the module root alone failed `go test` with `replace example.com/dep => ../dep`.
 A copy that mirrored the replace target passed, and so did a `//go:embed` file and a relative symbolic link from the module into the replace target.
 `--copy-root` widens the copy to a given directory for tests that read files outside every module.

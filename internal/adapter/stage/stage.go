@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/P4suta/mjul/internal/core/cache"
 )
@@ -64,7 +65,7 @@ func Open(dir, goWork, copyRoot, cache string) (*Stage, error) {
 func resolveNewPath(path string) (string, error) {
 	if _, err := os.Lstat(path); err == nil {
 		return filepath.EvalSymlinks(path)
-	} else if !errors.Is(err, os.ErrNotExist) {
+	} else if !errors.Is(err, os.ErrNotExist) || filepath.Dir(path) == path {
 		return "", err
 	}
 	parent, err := resolveNewPath(filepath.Dir(path))
@@ -75,6 +76,19 @@ func resolveNewPath(path string) (string, error) {
 }
 
 func (s *Stage) prepare(l layout) error {
+	entries, err := os.ReadDir(s.WorkDir)
+	if err != nil {
+		return err
+	}
+	var abandoned []string
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), "run-") {
+			abandoned = append(abandoned, e.Name())
+		}
+	}
+	if len(abandoned) != 0 {
+		s.Tree = filepath.Join(s.WorkDir, "recovered-"+cache.Key(abandoned...)[:16], "tree")
+	}
 	session, err := os.MkdirTemp(s.WorkDir, "run-")
 	if err != nil {
 		return err
@@ -111,7 +125,7 @@ func (s *Stage) Worker(index int) (*Worker, error) {
 	if index < 0 {
 		return nil, fmt.Errorf("negative worker index %d", index)
 	}
-	tree := filepath.Join(s.WorkDir, "workers", strconv.Itoa(index))
+	tree := filepath.Join(filepath.Dir(s.Tree), "workers", strconv.Itoa(index))
 	w := &Worker{Dir: filepath.Join(tree, s.relative), Tree: tree, files: s.files}
 	return w, w.Restore()
 }

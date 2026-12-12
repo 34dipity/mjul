@@ -156,12 +156,7 @@ func TestRemovingAPrivateTreeLeavesLinkedTargetsAlone(t *testing.T) {
 	if err := os.Mkdir(tree, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, filepath.Join(tree, "linked")); err != nil {
-		if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
-			t.Skipf("creating a directory link requires permission: %v", err)
-		}
-		t.Fatal(err)
-	}
+	Symlink(t, target, filepath.Join(tree, "linked"))
 	if err := os.Chmod(target, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +199,7 @@ func TestRestoreRefusesInvalidLinksAndPreservesConflictingDirectories(t *testing
 	root := t.TempDir()
 	name := sourceFile(t, root, "file", "private")
 	link := entry{mode: os.ModeSymlink, path: "file"}
-	if err := link.restore(name); err == nil {
+	if err := (snapshot{"file": link}).restoreLinks(root, []string{"file"}); err == nil {
 		t.Fatal("replaced a regular file while updating a link")
 	}
 	original := entry{mode: 0o600, path: name}
@@ -287,12 +282,7 @@ func TestPrepareRejectsPathsWithoutACommonBase(t *testing.T) {
 func TestCaptureReportsADanglingRelativeSymlink(t *testing.T) {
 	dir := t.TempDir()
 	link := filepath.Join(dir, "link")
-	if err := os.Symlink("missing", link); err != nil {
-		if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
-			t.Skipf("symbolic links require permission: %v", err)
-		}
-		t.Fatal(err)
-	}
+	Symlink(t, "missing", link)
 	_, err := capture(layout{dir: dir, base: dir, inputs: []string{dir}}, filepath.Join(t.TempDir(), "seed"))
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("missing link target returned %v", err)
@@ -324,9 +314,7 @@ func TestRestoreReportsTheFirstFilesystemFailure(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		return
 	}
-	if err := os.Symlink("missing", filepath.Join(root, "alias")); err != nil {
-		t.Fatal(err)
-	}
+	Symlink(t, "missing", filepath.Join(root, "alias"))
 	work := filepath.Join(root, "alias", "cache")
 	sourceFile(t, root, "go.mod", "module example.org/p\ngo 1.26\n")
 	if s, err := Open(root, "off", "", work); s != nil || !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "missing") {
@@ -359,9 +347,7 @@ func TestRestorePreservesTheFirstErrorInAReadOnlyParent(t *testing.T) {
 	dir := t.TempDir()
 	file := sourceFile(t, dir, "file", "data")
 	link := filepath.Join(dir, "link")
-	if err := os.Symlink("file", link); err != nil {
-		t.Fatal(err)
-	}
+	Symlink(t, "file", link)
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
@@ -375,11 +361,10 @@ func TestRestorePreservesTheFirstErrorInAReadOnlyParent(t *testing.T) {
 		t.Skip("the process can create directories without write permission")
 	}
 	s := snapshot{".": {mode: os.ModeDir | 0o700}}
-	replacement := entry{mode: os.ModeSymlink, path: "other"}
 	for _, tc := range []struct {
 		path, op string
 		restore  func(string) error
-	}{{missing, "mkdir", s.restore}, {file, "remove", s.restore}, {link, "remove", replacement.restore}} {
+	}{{missing, "mkdir", s.restore}, {file, "remove", s.restore}, {link, "remove", s.restore}} {
 		var why *os.PathError
 		if err := tc.restore(tc.path); !errors.As(err, &why) || why.Op != tc.op || why.Path != tc.path || !errors.Is(err, os.ErrPermission) {
 			t.Errorf("expected %s failure for %s, got %v", tc.op, tc.path, err)
@@ -390,5 +375,44 @@ func TestRestorePreservesTheFirstErrorInAReadOnlyParent(t *testing.T) {
 	}
 	if got, err := os.Readlink(link); err != nil || got != "file" {
 		t.Errorf("the original link changed to %q, %v", got, err)
+	}
+}
+
+func TestSuccessorLeavesAnInterruptedRunsWorkerPathsAlone(t *testing.T) {
+	root, cache := sourceDir(t), sourceDir(t)
+	sourceFile(t, root, "go.mod", "module example.org/app\ngo 1.26\n")
+	open := func() (*Stage, *Worker) {
+		t.Helper()
+		s, err := Open(root, "off", "", cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := s.Worker(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, w
+	}
+	first, old := open()
+	marker := sourceFile(t, old.Dir, "running", "previous invocation")
+	if err := first.lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, current := open()
+	if first.Dir == second.Dir || old.Dir == current.Dir {
+		t.Error("reused a private directory after losing the lock before cleanup")
+	}
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "previous invocation" {
+		t.Errorf("changed the interrupted worker: %q, %v", data, err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	third, reused := open()
+	if current.Dir != reused.Dir || second.Dir != third.Dir {
+		t.Error("clean shutdown changed the new worker paths")
+	}
+	if err := third.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

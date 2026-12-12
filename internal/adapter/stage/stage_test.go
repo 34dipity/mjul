@@ -4,7 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -199,15 +199,8 @@ func TestCopyHandlesRelativeLinksAndRefusesLinksToTheOriginal(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "go.mod"), "module sample\ngo 1.26\n")
 	write(t, filepath.Join(dir, "data"), "inside")
-	if err := os.Symlink("data", filepath.Join(dir, "link")); err != nil {
-		if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
-			t.Skipf("cannot create a symbolic link: %v", err)
-		}
-		t.Fatal(err)
-	}
-	if err := os.Symlink("data", filepath.Join(dir, "alias")); err != nil {
-		t.Fatal(err)
-	}
+	stage.Symlink(t, "data", filepath.Join(dir, "link"))
+	stage.Symlink(t, "data", filepath.Join(dir, "alias"))
 	cache := t.TempDir()
 	s, err := stage.Open(dir, "off", "", cache)
 	if err != nil {
@@ -231,9 +224,7 @@ func TestCopyHandlesRelativeLinksAndRefusesLinksToTheOriginal(t *testing.T) {
 	}
 	outside := filepath.Join(t.TempDir(), "data")
 	write(t, outside, "outside")
-	if err := os.Symlink(outside, link); err != nil {
-		t.Fatal(err)
-	}
+	stage.Symlink(t, outside, link)
 	if err := w.Restore(); err != nil {
 		t.Fatal(err)
 	}
@@ -245,9 +236,7 @@ func TestCopyHandlesRelativeLinksAndRefusesLinksToTheOriginal(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(dir, "data"), filepath.Join(dir, "absolute")); err != nil {
-		t.Fatal(err)
-	}
+	stage.Symlink(t, filepath.Join(dir, "data"), filepath.Join(dir, "absolute"))
 	if _, err := stage.Open(dir, "off", "", cache); err == nil {
 		t.Error("copied a link that can write to the original file")
 	}
@@ -408,7 +397,7 @@ func TestCopyRootIncludesTheRequestedDirectoryAndRequiresAnAncestor(t *testing.T
 }
 
 func TestExplicitWorkspaceCopiesItsChecksumAndWorkspaceReplacements(t *testing.T) {
-	root, cache := t.TempDir(), t.TempDir()
+	root, cache := filepath.Join(t.TempDir(), "two words"), t.TempDir()
 	app := filepath.Join(root, "project")
 	lib := filepath.Join(root, "library")
 	write(t, filepath.Join(app, "go.mod"), "module example.org/project\ngo 1.26\n")
@@ -429,7 +418,7 @@ func TestExplicitWorkspaceCopiesItsChecksumAndWorkspaceReplacements(t *testing.T
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	write(t, work, "go 1.26\nuse "+filepath.ToSlash(app)+"\n")
+	write(t, work, "go 1.26\nuse "+strconv.Quote(filepath.ToSlash(app))+"\n")
 	if _, err := stage.Open(app, work, "", cache); err == nil || !strings.Contains(err.Error(), "absolute module path") {
 		t.Errorf("absolute workspace member returned %v", err)
 	}
@@ -464,12 +453,7 @@ func TestCacheAliasCannotCreateDirectoriesInSource(t *testing.T) {
 	dir, elsewhere := t.TempDir(), t.TempDir()
 	write(t, filepath.Join(dir, "go.mod"), "module sample\ngo 1.26\n")
 	alias := filepath.Join(elsewhere, "alias")
-	if err := os.Symlink(dir, alias); err != nil {
-		if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
-			t.Skipf("cannot create a symbolic link: %v", err)
-		}
-		t.Fatal(err)
-	}
+	stage.Symlink(t, dir, alias)
 	if _, err := stage.Open(dir, "off", "", filepath.Join(alias, "cache")); err == nil {
 		t.Fatal("accepted a cache under the source")
 	}
@@ -510,12 +494,7 @@ func TestChangingOnlyALinkTargetChangesTheContentFingerprint(t *testing.T) {
 	link := filepath.Join(dir, "current")
 	var fingerprints []string
 	for _, target := range []string{"first", "second"} {
-		if err := os.Symlink(target, link); err != nil {
-			if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
-				t.Skipf("creating a link requires permission: %v", err)
-			}
-			t.Fatal(err)
-		}
+		stage.Symlink(t, target, link)
 		s, err := stage.Open(dir, "off", "", cache)
 		if err != nil {
 			t.Fatal(err)
@@ -530,5 +509,143 @@ func TestChangingOnlyALinkTargetChangesTheContentFingerprint(t *testing.T) {
 	}
 	if fingerprints[0] == fingerprints[1] {
 		t.Error("changing the relative link target reused the source fingerprint")
+	}
+}
+
+func TestWorkspaceAppliesReplacementsBeforeOpeningLocalDirectories(t *testing.T) {
+	for _, tc := range []struct {
+		module, work string
+		overrides    bool
+	}{
+		{"", "", true}, {" v1.0.0", "", true}, {" v1.0.0", " v1.0.0", true},
+		{" v1.0.0", " v1.1.0", false}, {"", " v1.1.0", false},
+	} {
+		root := t.TempDir()
+		app := filepath.Join(root, "app")
+		const dep = "replace example.org/dep"
+		write(t, filepath.Join(app, "go.mod"), "module example.org/app\ngo 1.26\n"+dep+tc.module+" => ../missing\n")
+		write(t, filepath.Join(root, "go.work"), "go 1.26\nuse ./app\n"+dep+tc.work+" => ./lib\n")
+		write(t, filepath.Join(root, "lib", "data"), "replacement")
+		s, err := stage.Open(app, "auto", "", t.TempDir())
+		switch {
+		case !tc.overrides:
+			if !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("unrelated replacement %v hid a missing target: %v", tc, err)
+			}
+		case err != nil:
+			t.Errorf("overridden replacement %v: %v", tc, err)
+		default:
+			contents(t, filepath.Join(s.Dir, "..", "lib", "data"), "replacement")
+		}
+		if s != nil {
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestOnlyLinksWithATargetInThePrivateCopyCanBeStaged(t *testing.T) {
+	root := t.TempDir()
+	app := filepath.Join(root, "app")
+	write(t, filepath.Join(app, "go.mod"), "module example.org/app\ngo 1.26\n")
+	write(t, filepath.Join(app, "data"), "in module")
+	link := filepath.Join(app, "link")
+	stage.Symlink(t, filepath.Join("..", "app", "data"), link)
+	check := func(work, target string) {
+		t.Helper()
+		s, err := stage.Open(app, work, "", t.TempDir())
+		if s != nil {
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err == nil || !strings.Contains(err.Error(), "link") || !strings.Contains(err.Error(), target) || !strings.Contains(err.Error(), "--copy-root") {
+			t.Errorf("staging a link outside the copied inputs: %v", err)
+		}
+	}
+	check("off", "data")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(root, "go.work"), "go 1.26\nuse ./app\n")
+	write(t, filepath.Join(root, "shared", "settings"), "in workspace")
+	stage.Symlink(t, filepath.Join("..", "shared", "settings"), link)
+	check("auto", "settings")
+	s, err := stage.Open(app, "auto", "..", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents(t, filepath.Join(s.Dir, "link"), "in workspace")
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRestoreCreatesLinkedDirectoriesBeforeTheirAliases(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "go.mod"), "module example.org/app\ngo 1.26\n")
+	write(t, filepath.Join(root, "zdata", "file"), "data")
+	stage.Symlink(t, "zdata", filepath.Join(root, "target"))
+	stage.Symlink(t, "target", filepath.Join(root, "alias"))
+	s, err := stage.Open(root, "off", "", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents(t, filepath.Join(s.Dir, "alias", "file"), "data")
+	w, err := s.Worker(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias, target := filepath.Join(w.Dir, "alias"), filepath.Join(w.Dir, "target")
+	for _, p := range []string{alias, target} {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stage.Symlink(t, "target", alias)
+	if err := w.Restore(); err != nil {
+		t.Fatal(err)
+	}
+	contents(t, filepath.Join(alias, "file"), "data")
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRestoreSeparatesHardLinkedFixturesWithMatchingMetadata(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "go.mod"), "module example.org/app\ngo 1.26\n")
+	for _, name := range []string{"first", "second"} {
+		p := filepath.Join(root, name)
+		write(t, p, "same")
+		at := time.Unix(1700000000, 0)
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := stage.Open(root, "off", "", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.Worker(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := filepath.Join(w.Dir, "first"), filepath.Join(w.Dir, "second")
+	if err := os.Remove(second); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(first, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Restore(); err != nil {
+		t.Fatal(err)
+	}
+	write(t, second, "changed")
+	contents(t, first, "same")
+	contents(t, filepath.Join(root, "second"), "same")
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
