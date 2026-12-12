@@ -37,6 +37,11 @@ func TestLoadKeepsOnlyMainModulePackagesAndReportsATypeErrorInAnImport(t *testin
 	if err != nil || len(loaded) != 1 || loaded[0].Package.ImportPath != "example.org/main" {
 		t.Fatalf("loaded packages = %+v, %v", loaded, err)
 	}
+	if plain := loaded[0].Package; plain.Cgo != nil {
+		t.Errorf("plain Go source received bindings for C: %v", plain.Cgo)
+	} else if _, err := plain.Importer.Import("C"); err == nil {
+		t.Error("a plain Go package imported C")
+	}
 	write("dep/dep.go", "package dep\nconst Answer int = \"answer\"\n")
 	cfg.Patterns = []string{"."}
 	_, err = Load(t.Context(), cfg)

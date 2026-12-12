@@ -315,6 +315,14 @@ func TestRestoreReportsTheFirstFilesystemFailure(t *testing.T) {
 		return
 	}
 	Symlink(t, "missing", filepath.Join(root, "alias"))
+	files["."] = entry{mode: os.ModeDir | 0o700, mtime: mtime}
+	files["alias"] = entry{mode: os.ModeSymlink, path: "copy"}
+	if err := files.restore(path); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || !info.ModTime().Equal(mtime) {
+		t.Errorf("directory timestamp after creating a link: %v, %v", info, err)
+	}
 	work := filepath.Join(root, "alias", "cache")
 	sourceFile(t, root, "go.mod", "module example.org/p\ngo 1.26\n")
 	if s, err := Open(root, "off", "", work); s != nil || !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "missing") {
@@ -414,5 +422,24 @@ func TestSuccessorLeavesAnInterruptedRunsWorkerPathsAlone(t *testing.T) {
 	}
 	if err := third.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRestoreLinksReportsMissingRootsAndOccupiedNames(t *testing.T) {
+	dir := t.TempDir()
+	files := snapshot{"alias": {mode: os.ModeSymlink, path: "fixture"}}
+	names := []string{"alias"}
+	missing := filepath.Join(dir, "missing")
+	if err := files.restoreLinks(missing, names); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), missing) {
+		t.Errorf("missing root: %v", err)
+	}
+	sourceFile(t, dir, "fixture", "input")
+	sourceFile(t, dir, "alias", "reserved")
+	Symlink(t, "fixture", filepath.Join(dir, "supported"))
+	if err := files.restoreLinks(dir, names); !errors.Is(err, os.ErrExist) {
+		t.Errorf("occupied link name: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "alias")); err != nil || string(got) != "reserved" {
+		t.Errorf("restoration changed an occupied path: %q, %v", got, err)
 	}
 }

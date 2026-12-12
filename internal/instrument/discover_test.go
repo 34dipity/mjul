@@ -1397,6 +1397,8 @@ func _C2func_inc(_Ctype_number) (_Ctype_number, error)
 func _Cfunc__CMalloc(int) *byte
 func _Cmacro_value() _Ctype_number
 var _Cother_unused int
+var _Cvar *int
+var var_hidden *int
 var _Cignore int
 var ordinary int
 `
@@ -1418,8 +1420,15 @@ import "C"
 const step, scale, tag = C.step, C.scale, C.tag
 var pointer, allocated *byte = C.inc, C.malloc(1)
 var incremented, callErr = C.inc(C.current)
+var single = C.inc(C.current)
+var a, b = C.inc(single), C.inc(incremented)
+type item struct{ n int }
 func add(n int) int {
-	C.current = C.number(n)
+	box := struct{ value item }{item{n}}
+	C.current = C.number(box.value.n)
+	left, right := C.inc(a), C.inc(b)
+	_ = C.inc(left)
+	_ = C.inc(right)
 	next, err := C.inc(C.current)
 	if err != nil { return n }
 	return int(C.inc(next) + C.value)
