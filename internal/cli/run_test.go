@@ -202,9 +202,6 @@ func TestCount(t *testing.T) {
 }
 `
 	write("count_test.go", test)
-	if err := os.Mkdir(filepath.Join(dir, "mjul-report"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	run := func(args ...string) report.Report {
 		t.Helper()
 		if args[0] == "run" {

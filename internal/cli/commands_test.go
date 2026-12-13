@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -76,6 +77,9 @@ func TestListPrintsSelectedPatchesAndHonorsCancellation(t *testing.T) {
 	if code := cli.Execute(t.Context(), dir, args, &out, &diagnostic); code != 0 || diagnostic.Len() != 0 {
 		t.Fatalf("list exited %d, diagnostics %q", code, diagnostic.String())
 	}
+	if _, err := os.Lstat(filepath.Join(dir, "mjul-report")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("list changed the report directory: %v", err)
+	}
 	if !strings.Contains(out.String(), "add.go:2:") || !strings.Contains(out.String(), "arithmetic/add-to-sub") || !strings.Contains(out.String(), "Skipped add.go:3 constant expression") {
 		t.Errorf("missing patch or skip in list output: %s", out.String())
 	}
@@ -134,6 +138,9 @@ func TestRunValidatesComparisonBeforeStartingAndLocksThroughPublication(t *testi
 			t.Errorf("invalid comparison returned %d with output %q and diagnostic %q", code, out.String(), diag.String())
 		}
 	}
+	if _, err := os.Lstat(filepath.Join(root, "mjul-report")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("invalid comparison changed the report directory: %v", err)
+	}
 	const empty = `{"schemaVersion":1,"files":{},"mutants":[],"selection":[],"shard":"1/1","threshold":"0.00%","outcome":"passed","skips":[]}`
 	if err := os.WriteFile(comparison, []byte(empty), 0o600); err != nil {
 		t.Fatal(err)
@@ -166,6 +173,21 @@ func TestRunValidatesComparisonBeforeStartingAndLocksThroughPublication(t *testi
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRunRejectsAnOccupiedReportPathBeforeMeasurement(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GOWORK", "off")
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.org/occupied\ngo 1.26\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mjul-report"), []byte("occupied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, diag bytes.Buffer
+	if code := cli.Execute(t.Context(), dir, []string{"run"}, &out, &diag); code != 5 || out.Len() != 0 || !strings.Contains(diag.String(), "report path is not a directory") {
+		t.Errorf("occupied path returned %d with output %q and diagnostic %q", code, out.String(), diag.String())
 	}
 }
 

@@ -93,6 +93,9 @@ func execute(ctx context.Context, dir string, args []string, stdout, annotations
 			if err := output.loadComparison(dir); err != nil {
 				return outcome.ToolFailure, err
 			}
+			if _, err := reportDirectory(dir); err != nil {
+				return outcome.ToolFailure, err
+			}
 			output.annotations = annotations
 			opts.Publish = func(r report.Report) error {
 				if err := printSummary(stdout, r); err != nil {
