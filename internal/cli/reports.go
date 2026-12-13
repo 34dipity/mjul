@@ -55,8 +55,10 @@ func nativeDestination(dir, file string) (bool, error) {
 
 func sameEntryIgnoringCase(file, native string) (bool, error) {
 	for _, path := range []string{file, native} {
-		if exists, err := regularReportFile(path); err != nil || !exists {
+		if exists, err := regularReportFile(path); err != nil {
 			return false, err
+		} else if !exists {
+			return probeReportAlias(file, native)
 		}
 	}
 	entries, err := os.ReadDir(filepath.Dir(native))
@@ -69,7 +71,28 @@ func sameEntryIgnoringCase(file, native string) (bool, error) {
 			matches++
 		}
 	}
+	if matches == 0 {
+		return probeReportAlias(file, native)
+	}
 	return matches == 1, nil
+}
+
+func probeReportAlias(file, native string) (same bool, err error) {
+	name := filepath.Base(file)
+	probe, err := os.MkdirTemp(filepath.Dir(native), ".mjul-*-"+name)
+	if err != nil {
+		return false, err
+	}
+	defer func() { err = errors.Join(err, os.Remove(probe)) }()
+	alias, err := os.Lstat(strings.TrimSuffix(probe, name) + filepath.Base(native))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	info, err := os.Lstat(probe)
+	return os.SameFile(info, alias), err
 }
 
 func readReport(dir, path string) (report.Report, error) {

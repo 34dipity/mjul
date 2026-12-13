@@ -389,6 +389,9 @@ func TestNativeDestinationRequiresTheReportDirectoryAndName(t *testing.T) {
 	if err := os.Remove(folded); err != nil {
 		t.Fatal(err)
 	}
+	if same, err := sameEntryIgnoringCase(native, native); err != nil || !same {
+		t.Fatalf("the missing report didn't match its own spelling: %v", err)
+	}
 	other := filepath.Join(dir, "report.json")
 	for _, file := range []string{native, other} {
 		if err := os.WriteFile(file, nil, 0o600); err != nil {
@@ -425,6 +428,57 @@ func TestNativeDestinationRequiresTheReportDirectoryAndName(t *testing.T) {
 	} {
 		if got, err := nativeDestination(dir, file); err != nil || got != want {
 			t.Errorf("nativeDestination(%q) = %v, %v, want %v", file, got, err, want)
+		}
+	}
+}
+
+func TestFirstMergeHonorsTheLockForCaseAliases(t *testing.T) {
+	dir, source := t.TempDir(), t.TempDir()
+	r := report.Report{SchemaVersion: 1, Shard: "1/1", Threshold: "0.00%", Outcome: "passed", Files: map[string]string{}, Selection: []string{}, Mutants: []report.Mutant{}}
+	if err := writeReports(source, outputOptions{}, r, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"merge", "--output", "mjul-report/REPORT.JSON", filepath.Join(source, nativeFile)}
+	var folded bool
+	if err := withReportLock(dir, func(path string) error {
+		_, err := os.Lstat(filepath.Join(path, ".MJUL-LOCK"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		folded = err == nil
+		var diag bytes.Buffer
+		code := Execute(t.Context(), dir, args, io.Discard, &diag)
+		if folded {
+			if code != 5 || !strings.Contains(diag.String(), "lock ") {
+				t.Errorf("first merge through a case alias returned %d and %q under lock", code, diag.String())
+			}
+		} else if code != 0 {
+			t.Errorf("merge into a distinct file returned %d and %q", code, diag.String())
+		}
+		if _, err := os.Lstat(filepath.Join(dir, nativeFile)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("merge changed the locked report: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code := Execute(t.Context(), dir, args, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("unlocked merge returned %d", code)
+	}
+	if _, err := readReport(dir, args[2]); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "mjul-report")
+	if exists, err := regularReportFile(filepath.Join(path, projectionList)); err != nil || exists != folded {
+		t.Errorf("projection list after first merge with case folding %t: %t, %v", folded, exists, err)
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			t.Errorf("merge left a temporary directory: %s", entry.Name())
 		}
 	}
 }
@@ -592,6 +646,9 @@ func TestReportDirectoryPropagatesAnIgnoreFileWriteError(t *testing.T) {
 	}
 	if _, err := reportDirectory(dir); !errors.Is(err, os.ErrPermission) {
 		t.Errorf("creating the ignore file returned %v", err)
+	}
+	if _, err := nativeDestination(dir, filepath.Join(path, "REPORT.JSON")); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("checking the first report name in a read-only directory returned %v", err)
 	}
 }
 
