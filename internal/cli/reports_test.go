@@ -494,8 +494,20 @@ func TestMergeCannotReplaceAnAmbiguousNameWithoutDirectoryAccess(t *testing.T) {
 	}
 	path := filepath.Join(dir, "mjul-report")
 	output := filepath.Join(path, "REPORT.JSON")
-	if err := os.Link(filepath.Join(dir, nativeFile), output); err != nil && !errors.Is(err, os.ErrExist) {
+	linkErr := os.Link(filepath.Join(dir, nativeFile), output)
+	if linkErr != nil && !errors.Is(linkErr, os.ErrExist) {
+		t.Fatal(linkErr)
+	}
+	if err := os.Chmod(path, 0o500); err != nil {
 		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(path, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	if same, err := nativeDestination(dir, output); err != nil || same != errors.Is(linkErr, os.ErrExist) {
+		t.Errorf("existing report names in a read-only directory matched %t: %v", same, err)
 	}
 	before, err := os.Stat(output)
 	if err != nil {
@@ -504,11 +516,6 @@ func TestMergeCannotReplaceAnAmbiguousNameWithoutDirectoryAccess(t *testing.T) {
 	if err := os.Chmod(path, 0o300); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		if err := os.Chmod(path, 0o700); err != nil {
-			t.Error(err)
-		}
-	})
 	if _, err := os.ReadDir(path); err == nil {
 		t.Skip("the test process can list a directory without read permission")
 	} else if !errors.Is(err, os.ErrPermission) {
@@ -649,6 +656,13 @@ func TestReportDirectoryPropagatesAnIgnoreFileWriteError(t *testing.T) {
 	}
 	if _, err := nativeDestination(dir, filepath.Join(path, "REPORT.JSON")); !errors.Is(err, os.ErrPermission) {
 		t.Errorf("checking the first report name in a read-only directory returned %v", err)
+	}
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(path, alias); err != nil {
+		t.Fatal(err)
+	}
+	if same, err := nativeDestination(dir, filepath.Join(alias, "report.json")); err != nil || !same {
+		t.Errorf("checking an exact name through a directory link required write permission: %v", err)
 	}
 }
 
