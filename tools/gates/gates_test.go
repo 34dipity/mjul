@@ -221,7 +221,20 @@ func rules(findings []finding) []string {
 	return names
 }
 
+func fixtureRepository(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.CopyFS(filepath.Join(root, "tools", "gates", "testdata"), os.DirFS("testdata")); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := runTool(root, nil, "git", "init", "--quiet"); err != nil || result.exit != 0 {
+		t.Fatalf("git init: %v %s", err, result.stderr)
+	}
+	return root
+}
+
 func TestEveryGateAcceptsItsAcceptedFixtures(t *testing.T) {
+	fixtures := fixtureRepository(t)
 	for _, g := range allGates() {
 		t.Run(g.name, func(t *testing.T) {
 			t.Parallel()
@@ -232,12 +245,9 @@ func TestEveryGateAcceptsItsAcceptedFixtures(t *testing.T) {
 				}
 				return
 			}
-			dir := filepath.Join("testdata", g.name, "accepted")
+			dir := filepath.Join(fixtures, "tools", "gates", "testdata", g.name, "accepted")
 			for _, c := range subdirectories(t, dir) {
-				root, err := filepath.Abs(filepath.Join(dir, c))
-				if err != nil {
-					t.Fatal(err)
-				}
+				root := filepath.Join(dir, c)
 				result := checkWhole(fixtureEnvironment(t, root), g)
 				if result.failure != nil {
 					t.Fatalf("%s could not check %s: %v", g.name, c, result.failure)
@@ -251,16 +261,14 @@ func TestEveryGateAcceptsItsAcceptedFixtures(t *testing.T) {
 }
 
 func TestEveryGateRejectsEachRejectedFixtureForItsStatedRule(t *testing.T) {
+	fixtures := fixtureRepository(t)
 	for _, g := range allGates() {
 		t.Run(g.name, func(t *testing.T) {
 			t.Parallel()
-			dir := filepath.Join("testdata", g.name, "rejected")
+			dir := filepath.Join(fixtures, "tools", "gates", "testdata", g.name, "rejected")
 			for _, rule := range subdirectories(t, dir) {
 				for _, c := range subdirectories(t, filepath.Join(dir, rule)) {
-					root, err := filepath.Abs(filepath.Join(dir, rule, c))
-					if err != nil {
-						t.Fatal(err)
-					}
+					root := filepath.Join(dir, rule, c)
 					result := checkWhole(fixtureEnvironment(t, root), g)
 					if result.failure != nil {
 						t.Fatalf("%s could not check %s/%s: %v", g.name, rule, c, result.failure)
@@ -353,8 +361,7 @@ func TestStagedPlanRunsEachFileGateOverTheFilesItCovers(t *testing.T) {
 }
 
 func TestWholeTreeScopeSkipsTheGatesOwnRejectedFixtures(t *testing.T) {
-	env := environment{root: repositoryRoot(t), repository: repositoryRoot(t)}
-	files, err := listFiles(env.root)
+	files, err := listFiles(fixtureRepository(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,6 +370,9 @@ func TestWholeTreeScopeSkipsTheGatesOwnRejectedFixtures(t *testing.T) {
 			continue
 		}
 		own := "tools/gates/testdata/" + g.name + "/rejected/"
+		if !slices.ContainsFunc(files, func(p string) bool { return strings.HasPrefix(p, own) }) {
+			t.Fatalf("%s has no rejected fixture under %s", g.name, own)
+		}
 		for _, target := range selectTargets(g, files) {
 			if len(target) >= len(own) && target[:len(own)] == own {
 				t.Errorf("%s checks its own rejected fixture %s", g.name, target)
