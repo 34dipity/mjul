@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -27,12 +28,11 @@ func absolute(dir, name string) string {
 	return filepath.Join(dir, filepath.FromSlash(name))
 }
 
-func nativeDestination(dir, file string) (bool, error) {
-	native := absolute(dir, nativeFile)
-	if file == native {
+func sameReportPath(file, reserved string) (bool, error) {
+	if file == reserved {
 		return true, nil
 	}
-	name, want := filepath.Base(file), filepath.Base(native)
+	name, want := filepath.Base(file), filepath.Base(reserved)
 	if !strings.EqualFold(name, want) {
 		return false, nil
 	}
@@ -40,7 +40,7 @@ func nativeDestination(dir, file string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	target, err := os.Stat(filepath.Dir(native))
+	target, err := os.Stat(filepath.Dir(reserved))
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -50,7 +50,7 @@ func nativeDestination(dir, file string) (bool, error) {
 	if name == want {
 		return true, nil
 	}
-	return sameEntryIgnoringCase(file, native)
+	return sameEntryIgnoringCase(file, reserved)
 }
 
 func sameEntryIgnoringCase(file, native string) (bool, error) {
@@ -228,7 +228,7 @@ func reportDirectory(dir string) (string, error) {
 	if !info.IsDir() {
 		return "", fmt.Errorf("report path is not a directory: %s", path)
 	}
-	ignore := filepath.Join(path, ".gitignore")
+	ignore := filepath.Join(path, reportIgnore)
 	if exists, err := regularReportFile(ignore); err != nil {
 		return "", err
 	} else if !exists {
@@ -367,4 +367,26 @@ func compare(out io.Writer, before, after report.Report) error {
 	}
 	_, err = fmt.Fprintf(out, "Mutation score %s to %s, %d added, %d changed, %d removed, %d unchanged\n%s", a.MutationScore(), b.MutationScore(), added, changed, len(old), same, rows.String())
 	return err
+}
+
+func nativeDestination(dir, file string) (bool, error) {
+	base := filepath.Base(file)
+	if runtime.GOOS == "windows" && strings.TrimRight(base, " .") != base {
+		return false, fmt.Errorf("ambiguous merge output: %s", file)
+	}
+	path := filepath.Dir(absolute(dir, nativeFile))
+	names := append(slices.Sorted(maps.Values(formatFiles)), projectionList, reportLock, reportIgnore)
+	for _, name := range names {
+		same, err := sameReportPath(file, filepath.Join(path, name))
+		if err != nil {
+			return false, err
+		}
+		if same {
+			if name == formatFiles["native"] {
+				return true, nil
+			}
+			return false, fmt.Errorf("reserved report path: %s", file)
+		}
+	}
+	return false, nil
 }

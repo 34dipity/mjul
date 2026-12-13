@@ -47,6 +47,9 @@ An inline directive such as `//mjul:ignore arithmetic the format requires this o
 Run `mjul run --shard 1/2` and `mjul run --shard 2/2` in separate checkouts with identical sources and options.
 Save each native report, then run `mjul merge first.json second.json`.
 The merged report must include one result for every selected mutant.
+To keep the current reports, run `mjul merge --output combined.json first.json second.json`.
+Inside `mjul-report`, mjul reserves the other report formats, `.mjul-formats`, `.mjul-lock`, and `.gitignore`.
+On Windows, choose an output filename without a trailing period or space.
 
 ## Run in a workflow
 

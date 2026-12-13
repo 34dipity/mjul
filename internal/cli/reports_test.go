@@ -417,8 +417,8 @@ func TestNativeDestinationRequiresTheReportDirectoryAndName(t *testing.T) {
 	if got, err := nativeDestination(t.TempDir(), native); err != nil || got {
 		t.Fatalf("missing report directory matched another directory: %v", err)
 	}
-	if _, err := nativeDestination(dir, filepath.Join(dir, "absent", "report.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("missing output directory returned %v", err)
+	if native, err := nativeDestination(dir, filepath.Join(dir, "absent", "report.json")); native || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing output directory returned %t, %v", native, err)
 	}
 	for file, want := range map[string]bool{
 		native:                               true,
@@ -428,6 +428,73 @@ func TestNativeDestinationRequiresTheReportDirectoryAndName(t *testing.T) {
 	} {
 		if got, err := nativeDestination(dir, file); err != nil || got != want {
 			t.Errorf("nativeDestination(%q) = %v, %v, want %v", file, got, err, want)
+		}
+	}
+}
+
+func TestMergeReservesReportFilesOnlyInTheReportDirectory(t *testing.T) {
+	dir := t.TempDir()
+	r := report.Report{SchemaVersion: 1, Shard: "1/1", Threshold: "0.00%", Outcome: "passed", Files: map[string]string{}, Selection: []string{}, Mutants: []report.Mutant{}}
+	if err := writeReports(dir, outputOptions{Formats: []string{"stryker"}}, r, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "mjul-report")
+	for _, name := range []string{"index.html", "report.sarif", "summary.md", "stryker.json", ".gitignore", projectionList, ".mjul-lock"} {
+		file := filepath.Join(path, name)
+		before, err := os.Lstat(file)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		var diag bytes.Buffer
+		if code := Execute(t.Context(), dir, []string{"merge", "--output", file, nativeFile}, io.Discard, &diag); code != 5 || !strings.Contains(diag.String(), name) {
+			t.Errorf("merge to %s exited %d with %q", file, code, diag.String())
+		}
+		after, err := os.Lstat(file)
+		if before == nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("merge created %s: %v", file, err)
+			}
+		} else if err != nil || !os.SameFile(before, after) {
+			t.Errorf("merge replaced %s: %v", file, err)
+		}
+		if code := Execute(t.Context(), dir, []string{"merge", "--output", name, nativeFile}, io.Discard, io.Discard); code != 0 {
+			t.Errorf("merge to a separate %s exited %d", name, code)
+		}
+	}
+}
+
+func TestMergeRecognizesAliasesOfTheProjectionList(t *testing.T) {
+	dir := t.TempDir()
+	path, err := reportDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(path, strings.ToUpper(projectionList))
+	for _, exists := range []bool{false, true} {
+		if exists {
+			if err := os.WriteFile(filepath.Join(path, projectionList), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, lookup := os.Lstat(filepath.Join(path, ".GITIGNORE"))
+		if lookup != nil && !errors.Is(lookup, os.ErrNotExist) {
+			t.Fatal(lookup)
+		}
+		if managed, err := nativeDestination(dir, alias); managed || (err != nil) != (lookup == nil) {
+			t.Errorf("projection list exists %t, case lookup %v, got %t and %v", exists, lookup, managed, err)
+		}
+	}
+}
+
+func TestMergeRejectsAmbiguousWindowsReportNames(t *testing.T) {
+	dir := t.TempDir()
+	path, err := reportDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"report.json.", "REPORT.JSON ", ".mjul-lock. ", "summary.md.."} {
+		if native, err := nativeDestination(dir, filepath.Join(path, name)); native || (err != nil) != (runtime.GOOS == "windows") {
+			t.Errorf("ambiguous name %q returned %t, %v", name, native, err)
 		}
 	}
 }
@@ -554,6 +621,9 @@ func TestMergeThroughDirectoryAliasRetiresPreviousProjections(t *testing.T) {
 	output := filepath.Join(alias, "report.json")
 	if got, err := nativeDestination(dir, output); err != nil || !got {
 		t.Fatalf("the first merge through the alias would bypass the publication lock: %v", err)
+	}
+	if native, err := nativeDestination(dir, filepath.Join(alias, ".mjul-lock")); native || err == nil {
+		t.Fatal("merge through the alias could replace the publication lock")
 	}
 	r := report.Report{SchemaVersion: 1, Shard: "1/1", Threshold: "0.00%", Outcome: "passed", Files: map[string]string{}, Selection: []string{}, Mutants: []report.Mutant{}}
 	if err := writeReports(dir, outputOptions{Formats: []string{"html"}}, r, io.Discard); err != nil {

@@ -13,7 +13,11 @@ import (
 	"github.com/P4suta/mjul/internal/adapter/storage"
 )
 
-const projectionList = ".mjul-formats"
+const (
+	projectionList = ".mjul-formats"
+	reportLock     = ".mjul-lock"
+	reportIgnore   = ".gitignore"
+)
 
 func publishReports(dir string, files map[string][]byte, extend bool) error {
 	return withReportLock(dir, func(path string) error {
@@ -26,7 +30,7 @@ func withReportLock(dir string, publish func(string) error) (err error) {
 	if err != nil {
 		return err
 	}
-	lock, err := storage.Lock(filepath.Join(path, ".mjul-lock"))
+	lock, err := storage.Lock(filepath.Join(path, reportLock))
 	if err != nil {
 		return err
 	}
@@ -89,7 +93,6 @@ func replaceReports(path string, files map[string][]byte, extend bool, rename fu
 	}
 	files = maps.Clone(files)
 	files[projectionList] = []byte(strings.Join(projections, "\n") + "\n")
-	replace = append(replace, projectionList)
 	if !extend {
 		replace = append(replace, native)
 		order = append(order, native)
@@ -102,8 +105,13 @@ func replaceReports(path string, files map[string][]byte, extend bool, rename fu
 	defer func() {
 		if err != nil {
 			var recovery error
-			for _, name := range published {
-				recovery = errors.Join(recovery, os.Remove(filepath.Join(path, name)))
+			for _, name := range slices.Backward(published) {
+				file := filepath.Join(path, name)
+				if name == projectionList && prior != nil {
+					recovery = errors.Join(recovery, storage.Write(file, prior, 0o644))
+				} else {
+					recovery = errors.Join(recovery, os.Remove(file))
+				}
 			}
 			for _, name := range moved {
 				recovery = errors.Join(recovery, os.Rename(filepath.Join(stage, "prior-"+name), filepath.Join(path, name)))

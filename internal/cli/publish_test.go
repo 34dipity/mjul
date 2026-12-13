@@ -106,6 +106,63 @@ func TestInterruptedPublicationNeverPairsProjectionsFromDifferentRuns(t *testing
 	t.Fatal("no successful publication")
 }
 
+func TestNextPublicationRetiresEveryProjectionAfterInterruptedExtension(t *testing.T) {
+	dir := t.TempDir()
+	original := map[string][]byte{"report.json": []byte("first"), "index.html": []byte("old page")}
+	if err := publishReports(dir, original, false); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "mjul-report")
+	add := map[string][]byte{"report.json": original["report.json"], "summary.md": []byte("old summary")}
+	err := replaceReports(path, add, true, func(from, to string) error {
+		if err := os.Rename(from, to); err != nil {
+			return err
+		}
+		interrupted := t.TempDir()
+		snapshot := filepath.Join(interrupted, "mjul-report")
+		if err := os.CopyFS(snapshot, os.DirFS(path)); err != nil {
+			t.Fatal(err)
+		}
+		if err := publishReports(interrupted, map[string][]byte{"report.json": []byte("second")}, false); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"index.html", "summary.md"} {
+			if _, err := os.Lstat(filepath.Join(snapshot, name)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a run after moving %s to %s left %s behind: %v", from, to, name, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFailedExtensionRestoresTheListAndEarlierFormats(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string][]byte{"report.json": []byte("first"), "index.html": []byte("old page")}
+	if err := publishReports(dir, files, false); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "mjul-report")
+	failure := errors.New("failed to install summary")
+	add := map[string][]byte{"report.json": files["report.json"], "index.html": []byte("new page"), "summary.md": []byte("summary")}
+	err := replaceReports(path, add, true, func(from, to string) error {
+		if to == filepath.Join(path, "summary.md") {
+			return failure
+		}
+		return os.Rename(from, to)
+	})
+	if !errors.Is(err, failure) {
+		t.Fatalf("extension error = %v", err)
+	}
+	for name, want := range map[string]string{projectionList: "index.html\n", "index.html": "old page", "report.json": "first"} {
+		if data, err := os.ReadFile(filepath.Join(path, name)); err != nil || string(data) != want {
+			t.Errorf("%s after failed extension: %q, %v", name, data, err)
+		}
+	}
+}
+
 func TestInvalidReportPathsPreserveTheUnderlyingFileError(t *testing.T) {
 	dir := t.TempDir()
 	if regular, err := regularReportFile(dir); regular || err == nil {
