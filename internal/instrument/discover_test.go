@@ -32,6 +32,8 @@ func Repeat(s string, n int) string { return s }
 
 type Count uint64
 
+type Stats struct{ Total int }
+
 type count uint64
 
 func Tally() count { return 0 }
@@ -746,6 +748,10 @@ func lit() func() int {
 }
 
 func pc() (pair, bool) { return pair{}, false }
+
+func label() string { return "name" }
+
+func blank() string { return "" }
 `,
 		operators: []string{"return-zero"},
 		want: []string{
@@ -755,7 +761,9 @@ func pc() (pair, bool) { return pair{}, false }
 			"13 return-zero/zero return []int{} -> return nil",
 			"16 return-zero/zero return func() int { return 1 } -> return nil",
 			"16 return-zero/zero return 1 -> return 0",
+			`21 return-zero/zero return "name" -> return ""`,
 			"19 return-zero skip: already returns zero values",
+			"23 return-zero skip: already returns zero values",
 		},
 	},
 	{
@@ -1220,7 +1228,24 @@ func regroupsNothing(t *testing.T, original, patched []byte) bool {
 	return differences == 1
 }
 
+func TestDiscoveryPreservesEveryTypeErrorAndItsLocation(t *testing.T) {
+	file := instrument.File{Path: "invalid.go", Source: []byte("package p\nvar a = missingA\nvar b = missingB\n")}
+	_, err := instrument.Discover(pkg(t, "go1.26", file), everyOperator(t))
+	var failure *instrument.TypeError
+	if !errors.As(err, &failure) || len(failure.Errors) != 2 {
+		t.Fatalf("discovery returned %v", err)
+	}
+	for _, want := range []string{"invalid.go:2:", "missingA", "invalid.go:3:", "missingB"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in %q", want, err)
+		}
+	}
+}
+
 func TestEverySkipReasonHasADistinctDescription(t *testing.T) {
+	if got := instrument.SkipReason(-1).String(); got != "SkipReason(-1)" {
+		t.Errorf("unknown reason: %q", got)
+	}
 	seen := map[string]bool{}
 	for _, r := range instrument.SkipReasons() {
 		s := r.String()
@@ -1229,7 +1254,7 @@ func TestEverySkipReasonHasADistinctDescription(t *testing.T) {
 		}
 		seen[s] = true
 	}
-	if len(seen) != 16 {
+	if len(seen) != 17 {
 		t.Errorf("SkipReasons() = %v", instrument.SkipReasons())
 	}
 }
@@ -1241,6 +1266,9 @@ var assigned = [5]bool{1: false, 2: true}
 var keyedMap = map[bool]bool{true: false}
 var computed = map[int]bool{len([1]bool{true}): true, 2: false}
 func f(arg bool) map[bool]int { return map[bool]int{arg && true: 1, false: 2} }
+var indexed = []int{len([1]bool{true}): 1}
+var numbered = [3]int{len([1]bool{false}): 2}
+var sized [len([1]map[bool]int{{true: 1, false: 2}})]int
 `
 	p := pkg(t, "go1.26", instrument.File{Path: "p/p.go", Source: []byte(src)})
 	d, err := instrument.Discover(p, everyOperator(t))
@@ -1258,7 +1286,7 @@ func f(arg bool) map[bool]int { return map[bool]int{arg && true: 1, false: 2} }
 			skipped = append(skipped, s.Start.Line)
 		}
 	}
-	if !slices.Equal(flips, []int{2, 2, 3, 3, 4, 4, 5, 5, 6, 6}) || !slices.Equal(skipped, []int{5}) {
+	if !slices.Equal(flips, []int{2, 2, 3, 3, 4, 4, 5, 5, 6, 6}) || !slices.Equal(skipped, []int{5, 7, 8, 9, 9}) {
 		t.Errorf("flips %v, constant skips %v", flips, skipped)
 	}
 	checkCandidates(t, p.Importer, []byte(src), d)
@@ -1290,5 +1318,157 @@ func TestDiscoveryLeavesFallthroughAndGotoAlone(t *testing.T) {
 	}
 	if got := only(render(d), "loop-control"); len(got) != 0 {
 		t.Errorf("unexpected loop transfer: %v", got)
+	}
+}
+
+func TestSkipOrderFollowsSourcePositionsAcrossInitializersAndConditions(t *testing.T) {
+	const source = "package p\nfunc f() { x := 1; if _ = 1+2; x>0 {} }\n"
+	d, err := instrument.Discover(pkg(t, "go1.26", instrument.File{Path: "p/p.go", Source: []byte(source)}), everyOperator(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Skips) != 4 || d.Skips[0].Reason != instrument.NoEffect || d.Skips[1].Reason != instrument.ConstantExpression ||
+		d.Skips[2].Reason != instrument.RemovesLastUse || d.Skips[3].Reason != instrument.RemovesLastUse ||
+		d.Skips[1].Start.Column >= d.Skips[2].Start.Column || d.Skips[2].Variant != "if-true" || d.Skips[3].Variant != "if-false" {
+		t.Errorf("initializer must precede the condition in the diagnostic list: %+v", d.Skips)
+	}
+}
+
+func TestOnlyUnevaluatedBuiltinOperandsSkipRuntimeChanges(t *testing.T) {
+	const source = "package p\nfunc f(x int) {\n_ = len([1]int{x + 1})\n_ = len([]int{x + 1})\n}\n"
+	d, err := instrument.Discover(pkg(t, "go1.26", instrument.File{Path: "p/p.go", Source: []byte(source)}), everyOperator(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := only(render(d), "arithmetic"); !slices.Equal(got, []string{"4 arithmetic/add-to-sub + -> -", "3 arithmetic skip: constant expression"}) {
+		t.Errorf("arithmetic sites inside len: %v", got)
+	}
+}
+
+func TestResultTypesMustStillResolveAtTheReturn(t *testing.T) {
+	const src = `package p
+import "strings"
+type item int
+func f(x struct { A item; B strings.Count }) struct { A item; B strings.Count } {
+	item := 3
+	_ = item
+	return x
+}
+func g[T any](x T) T {
+	new := 1
+	_ = new
+	return x
+}
+func h[T any](x T) T {
+	if true {
+		T := 1
+		_ = T
+		return x
+	}
+	return x
+}
+`
+	p := pkg(t, "go1.26", instrument.File{Path: "p/p.go", Source: []byte(src)})
+	d, err := instrument.Discover(p, everyOperator(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hidden []int
+	for _, s := range d.Skips {
+		if s.Operator == catalog.ReturnZero && s.Reason == instrument.UnspellableZero {
+			hidden = append(hidden, s.Start.Line)
+		}
+	}
+	if !slices.Equal(hidden, []int{7, 12, 18}) {
+		t.Errorf("unspellable return types at %v", hidden)
+	}
+	checkCandidates(t, p.Importer, []byte(src), d)
+}
+
+func TestQualifiedNamesAndFieldsDoNotKeepADotImportInUse(t *testing.T) {
+	const src = `package p
+import . "strings"
+import s "strings"
+func use(b *s.Builder) {
+	println(Count(1))
+	b.WriteString("value")
+	_ = s.Stats{Total: 1}
+}
+`
+	p := pkg(t, "go1.26", instrument.File{Path: "p/p.go", Source: []byte(src)})
+	d, err := instrument.Discover(p, everyOperator(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(d.Skips, func(s instrument.Skip) bool {
+		return s.Operator == catalog.CallDeletion && s.Start.Line == 5 && s.Reason == instrument.RemovesLastUse
+	}) {
+		t.Errorf("missing last use of the dot import: %v", render(d))
+	}
+	checkCandidates(t, p.Importer, []byte(src), d)
+}
+
+func TestCgoBindingsDistinguishCallsPointersAndConstants(t *testing.T) {
+	const generated = `package p
+type _Ctype_number int
+const _Ciconst_step = 2
+const _Cfconst_scale = 2.5
+const _Csconst_tag = "step"
+var _Cvar_current *_Ctype_number
+var _Cvar_row *struct{ Field _Ctype_number }
+var _Cfpvar_fp_inc *byte
+func _Cfunc_inc(_Ctype_number) _Ctype_number
+func _C2func_inc(_Ctype_number) (_Ctype_number, error)
+func _Cfunc__CMalloc(int) *byte
+func _Cmacro_value() _Ctype_number
+var _Cother_unused int
+var _Cvar *int
+var var_hidden *int
+var _Cignore int
+var ordinary int
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "_cgo_gotypes.go", generated, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiled, err := (&types.Config{}).Check("example.com/m/p", fset, []*ast.File{file}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cgo := instrument.CgoBindings(compiled)
+	if !cgo.Complete() || len(cgo.Scope().Names()) != 11 {
+		t.Fatalf("C declarations: %v", cgo.Scope().Names())
+	}
+	const source = `package p
+import "C"
+const step, scale, tag = C.step, C.scale, C.tag
+var pointer, allocated *byte = C.inc, C.malloc(1)
+var incremented, callErr = ((C.inc(C.current)))
+var direct, directErr = C.inc(C.current)
+var single = (C.inc(C.current))
+var a, b = C.inc(single), C.inc(incremented)
+type item struct{ n int }
+func add(n int) int {
+	box := struct{ value item }{item{n}}
+	C.current = C.number(box.value.n) + C.row.Field
+	left, right := C.inc(a), C.inc(b)
+	_ = C.inc(left)
+	_ = C.inc(right)
+	next, err := ((C.inc))(C.current)
+	if err != nil { return n }
+	return int(C.inc(next) + C.value)
+}
+`
+	p := pkg(t, "go1.26", instrument.File{Path: "p.go", Source: []byte(source)})
+	p.Cgo, p.Importer = cgo, fakeImporter{"C": cgo}
+	d, err := instrument.Discover(p, everyOperator(t))
+	if err != nil || len(d.Candidates) == 0 {
+		t.Fatalf("discover cgo selectors: %v, %v", err, d.Skips)
+	}
+	for _, c := range d.Candidates {
+		if strings.Contains(c.Key().Fields().Original, "Value_") {
+			t.Fatalf("generated name in source: %v", c.Key())
+		}
 	}
 }

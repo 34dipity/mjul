@@ -212,11 +212,14 @@ func TestParseRejectsEveryOtherString(t *testing.T) {
 
 func TestParseRejectsRandomStringsThatAreNotIdentifiers(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
-		s := rapid.String().Draw(t, "input")
-		_, err := identity.Parse(s)
-		canonical := len(s) == 16 && strings.Trim(s, "0123456789abcdef") == ""
-		if canonical != (err == nil) {
-			t.Fatalf("Parse(%q) error = %v, canonical = %t", s, err, canonical)
+		input := rapid.String().Draw(t, "input")
+		valid := fmt.Sprintf("%016x", rapid.Uint64().Draw(t, "identifier"))
+		for _, s := range []string{input, valid, valid[:15] + "g"} {
+			_, err := identity.Parse(s)
+			canonical := len(s) == 16 && strings.Trim(s, "0123456789abcdef") == ""
+			if canonical != (err == nil) {
+				t.Fatalf("Parse(%q) error = %v, canonical = %t", s, err, canonical)
+			}
 		}
 	})
 }
@@ -266,6 +269,9 @@ func TestNewKeyRefusesFieldsThatCannotNameAMutant(t *testing.T) {
 }
 
 func TestEveryProblemHasADistinctDescription(t *testing.T) {
+	if got := identity.Problem(-1).String(); got != "problem -1" {
+		t.Errorf("unknown problem: %q", got)
+	}
 	seen := map[string]identity.Problem{}
 	for _, p := range identity.Problems() {
 		s := p.String()

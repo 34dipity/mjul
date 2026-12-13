@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "mjul mutation report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "inputs", "shard", "selection", "files", "mutants", "skips", "threshold", "outcome"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "inputs": { "type": "string" },
+    "interrupted": { "type": "boolean" },
+    "shard": { "type": "string", "pattern": "^[1-9][0-9]*/[1-9][0-9]*$" },
+    "selection": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
+    "files": { "type": "object", "additionalProperties": { "type": "string" } },
+    "mutants": { "type": "array", "items": { "$ref": "#/$defs/mutant" } },
+    "skips": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["file", "line", "reason"], "additionalProperties": false,
+        "properties": { "file": {"type":"string"}, "line": {"type":"integer","minimum":0}, "operator": {"type":"string"}, "reason": {"type":"string","minLength":1} }
+      }
+    },
+    "threshold": { "type": "string", "pattern": "^(100\\.00|[0-9]{1,2}\\.[0-9]{2})%$" },
+    "outcome": { "enum": ["passed", "threshold missed", "incomplete"] }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "position": {
+      "type": "object", "required": ["line", "column"], "additionalProperties": false,
+      "properties": { "line": {"type":"integer","minimum":1}, "column": {"type":"integer","minimum":1} }
+    },
+    "key": {
+      "type":"object", "additionalProperties":false,
+      "required":["module","file","start","end","operator","variant","original","replacement"],
+      "properties":{
+        "module":{"type":"string","minLength":1}, "file":{"type":"string","minLength":1},
+        "start":{"$ref":"#/$defs/position"}, "end":{"$ref":"#/$defs/position"},
+        "operator":{"type":"string","minLength":1}, "variant":{"type":"string","minLength":1},
+        "original":{"type":"string","minLength":1}, "replacement":{"type":"string"}
+      }
+    },
+    "run":{
+      "type":"object","additionalProperties":false,
+      "required":["witness","test","exitCode","limitNanos","durationNanos"],
+      "properties":{
+        "witness":{"type":"boolean"}, "failed":{"type":"boolean"}, "timeout":{"type":"boolean"}, "memory":{"type":"boolean"},
+        "test":{"type":"string","minLength":1}, "exitCode":{"type":"integer"},
+        "limitNanos":{"type":"integer","minimum":1}, "durationNanos":{"type":"integer","minimum":0}
+      }
+    },
+    "mutant":{
+      "type":"object","additionalProperties":false,
+      "required":["id","file","key","verdict","reason","diff","tests","runs","reproduce"],
+      "properties":{
+        "id":{"$ref":"#/$defs/id"}, "file":{"type":"string"}, "key":{"$ref":"#/$defs/key"},
+        "verdict":{"enum":["Killed","Survived","Timeout","NoCoverage","Ignored","Inconclusive","CompileError"]},
+        "reason":{"type":"string","minLength":1}, "diff":{"type":"string"}, "reused":{"type":"boolean"},
+        "tests":{"$ref":"#/$defs/strings"}, "runs":{"type":"array","items":{"$ref":"#/$defs/run"}},
+        "reproduce":{"$ref":"#/$defs/strings"}
+      }
+    }
+  }
+}

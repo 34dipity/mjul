@@ -1,0 +1,49 @@
+name: Go mutation testing
+description: Run tests from a trusted Go checkout and report surviving mutations
+inputs:
+  directory:
+    description: Directory of the Go module or workspace
+    default: .
+  since:
+    description: Git revision from which to select changed lines
+    default: ""
+  min-score:
+    description: Minimum mutation score as a percentage
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Run reaching tests for each mutant
+      shell: bash
+      env:
+        MJUL_DIRECTORY: ${{ inputs.directory }}
+        MJUL_SINCE: ${{ inputs.since }}
+        MJUL_MIN_SCORE: ${{ inputs.min-score }}
+      run: |
+        set -euo pipefail
+        exec 2>&1
+        mjul_bin=$(mktemp -d "${RUNNER_TEMP:?}/mjul.XXXXXXXXXXXXXXXXXXXXXXXX")
+        marker=${mjul_bin##*.}
+        finish() {
+          status=$?
+          printf '\n::%s::\n' "${marker}"
+          if [[ -s "${mjul_bin}/annotations" ]]; then
+            while IFS= read -r annotation; do
+              printf '%s\n' "${annotation}"
+            done < "${mjul_bin}/annotations"
+          fi
+          rm -rf -- "${mjul_bin}"
+          exit "${status}"
+        }
+        trap finish EXIT
+        printf '::stop-commands::%s\n' "${marker}"
+        GOWORK=off go -C "${GITHUB_ACTION_PATH:?}" build -o "${mjul_bin}/mjul" .
+        cd -- "${MJUL_DIRECTORY:?}"
+        options=(--format "github,stryker")
+        if [[ -n "${MJUL_MIN_SCORE}" ]]; then
+          options+=(--min-score "${MJUL_MIN_SCORE}")
+        fi
+        if [[ -n "${MJUL_SINCE}" ]]; then
+          options+=(--since "${MJUL_SINCE}")
+        fi
+        MJUL_GITHUB_ACTION=1 "${mjul_bin}/mjul" run "${options[@]}" > "${mjul_bin}/annotations"

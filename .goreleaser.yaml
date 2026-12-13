@@ -1,0 +1,27 @@
+version: 2
+project_name: mjul
+builds:
+  - main: .
+    binary: mjul
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X github.com/P4suta/mjul/internal/cli.distributionVersion=v{{ .Version }}
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [README.md, LICENSE-MIT, LICENSE-APACHE]
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+snapshot:
+  version_template: 0.1.0-rc.0
+release:
+  disable: true
+  github:
+    owner: P4suta
+    name: mjul

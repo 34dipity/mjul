@@ -6,25 +6,27 @@ date: 2026-12-12
 
 ## Context
 
-Running every test for every mutant wastes most of a run, and a test can reach code in another package.
+Tests can reach another package or depend on state from earlier tests.
+An isolated test can miss a failure that appears in the package run.
 
 ## Decision
 
-The baseline runs each top-level test alone with its own trace directory, and the files there form its reached set.
-A mutant runs with exactly its reaching tests, fastest first, across every binary that holds one.
-A mutant that only the whole-binary run reached runs with the whole binary.
+Trace each top-level test separately and try the reaching tests first, fastest first.
+Before reporting survival, replay any package run that reached the guard and contained multiple top-level tests.
+Use the package run alone for a user-supplied test filter or when no isolated test reached the guard.
 
 ## Alternatives
 
-Per-test coverage profiles need a separate coverage build.
-Selecting by package runs many tests that never reach the mutant.
+Per-test coverage profiles require a separate build.
+Running only whole packages loses the name of the test that detected a change.
 
 ## Consequences
 
-The baseline starts one process per top-level test, 35 % slower than one run for 341 tests in experiment 5 of the [architecture](../architecture.md).
-A test that fails alone fails the baseline, and `--test-selection=package` falls back to whole binaries.
+A failing isolated test fails the baseline.
+Use `--test-selection=package` for dependent tests.
+Confirmation costs an additional invocation for changes that survive isolation.
 
 ## Confirmation
 
-Campaign scenario tests check that a mutant runs with exactly its reaching tests in duration order.
-Reconsider when the baseline costs more than selection saves on the corpus.
+The campaign tests cover early failure, selection across packages, subtest filters, and failures that depend on shared state.
+Reconsider when confirmation dominates a run.

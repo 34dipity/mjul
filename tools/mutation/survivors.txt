@@ -1,0 +1,166 @@
+024ca1de0d6e3c90 After a successful start, the supervisor waits for its own child and obtains a process state unless an external reaper consumes the exit status.
+028641c7306f8a18 The only caller of committedPages looks up, deletes, and ranges over keys, which gives identical results for a nil map and an empty map.
+02a876d3119e6fbd Validate has parsed every selected identifier on the same shard before Merge copies the unchanged selection into the shard result.
+05f340c3e7bc42fa The root of a Go file can't be a loop, a label, or a function boundary for a break statement.
+07a758615a3ead28 Whitespace immediately after the directive prefix yields an unknown verb under both branches, and the second call receives a trimmed target list.
+08b87c2c9b3dfa5e The original package type-checks before placement, so go/types resolves every nonblank declaration or redeclaration on the left of a short declaration or value specification.
+0b21c151213ce5be The locator sorts sites by increasing start offset, so every site after the first larger offset also fails the exact start-offset check.
+0d22b2771b86e379 The merge command stops on an invalid file error before using the result of the name check.
+0d4317193f0ebaab All shards have passed validation, and the merge supplies a verdict for every selected identifier before computing the tally.
+0e716650ec429039 ValidateRuns has already parsed every verdict before Tally processes the same mutants, and Count accepts every parsed verdict.
+14a16c3e46683e1c The locator discards the empty site and its replacement closure before rendering a return.
+15d83b599ac2220c The reconciliation loop interrupts every unfinished entry again after the workers stop, so the ledger and the report reach the same state.
+1636a7ab23ed95d7 Sites appear in start order and have positive width, so the next bounds check skips every site at or beyond the end.
+177c92837158b1a0 The formatter runs first in the gate list and no later gate formats Go files, so ending the search after the first unrelated gate changes no output.
+1b57dac61ef57e39 Flipping a predeclared boolean in the constant key fixtures still gives the type checker a valid constant.
+1cc887ed4abc5c32 The catalog has no loop-control variant for goto or fallthrough, so the locator discards the empty site.
+1cd937979c9a7a7b Restore has just created the worker root, so invoking the link pass with an empty list only opens and closes that directory.
+1eab7a1654f68019 The earlier module check accepts only semantic versions, whose characters and structure pass the file name checks in EscapeVersion.
+20917dc95ee3e9c1 Merge validates the completed report and the native encoder has no unsupported value types, so rendering the merged value can't introduce a formatting error.
+212de0b157513ecd The enclosing node contains the comment and ends after a closing token, so the next outer declaration can't begin at the closing token itself.
+217f583d70940555 A selector bound to C has two identifier children, so descending into it finds no further selectors.
+21ea5a77c38fe943 Both paths passed the file checks, so a directory listing without either name requires the report to move during the lookup.
+258f713c41053ad5 A rejection removes candidates from the same successfully checked package, so rebuilding the smaller set has no independent source or parser failure in the fixture.
+265ffb2a0d3528eb After the field check, every remaining selection denotes a method whose signature has a receiver.
+287fc828cc48268c The trace directory contains only regular files from the finished test and belongs to the runner, so removing it would require a filesystem fault to fail.
+2d60c52df5c0809c Rendering resets calls and output spans for every site and adds no spans for dropped sites, so neither conversion check can select a dropped site.
+2eef6067dd3c547e A missing or nonnumeric suffix leaves the remaining position unchanged, so repeating the same check once more yields the same file and line.
+2f6b91175e8b113e Traversing an overlapping directory again visits only snapshot entries already present, so it increases work without changing any captured file.
+2f6c56246a4339fa Execution already labels every unfinished worker entry as Inconclusive and every uncovered entry as NoCoverage before constructing the final list.
+2f8d551628302764 The private root exists before traversal and the callback grants read permission on each directory before WalkDir lists its contents.
+3615d9f254df76f7 A call returning two or more values must stand alone and can't be a constant, nil, or an empty composite literal.
+36744ee3836bad59 The pinned Go sort tests only whether a comparison is negative, so returning zero instead of one for a package on the left preserves the order.
+373c27d93d36493c The campaign discards the ledger immediately after marking every unfinished result inconclusive, so the last ledger transition has no remaining reader.
+3b6c9580f6716138 On Linux the clone attempt already opened the source before falling back, so an open failure on the retry requires the private input to disappear or become unreadable.
+3c9f17183d9f9dfc Each entry in binaryOperators contains a single rule, so rejecting its operand leaves no other rule to try for the same token.
+415e75439587551e Array and slice indices require constants and a struct field key can't refer to a predeclared boolean, leaving only maps at the type assertion.
+41a829c0c31815b9 The worker owns the directories it just created and applies their metadata from children to parents, so an inaccessible parent can't prevent the update.
+41e74780363ea987 Go places the key in a composite literal, a single entry has no competing key, and the dynamic key fixtures still have no constant value after substitution.
+4293deeef2c4c2be The threshold grammar admits at most three decimal digits, so the integer conversion always fits.
+43555b85ebcc4ebb The pinned Unix implementation leaves timestamps unchanged when both time arguments to Chtimes have their zero values.
+43e366db467b8d23 Without a confirmed compiler rejection, embedding the same checked candidates again produces the same guards and failures.
+448669f198b8f75c With no increment slot the unused swap closure has no effect because keepStatement discards the empty site.
+494c49f729934996 Go assigns the operand type to nonshift arithmetic constants before instrumentation, so checking their types again adds no shift count conversion.
+4c5bb3e4f4e7c4c8 The caller supplies a position inside a file in the checked package, where go/types can always find the enclosing scope.
+4cf61f34fbc95585 The Unix implementation of memoryLimitAtExit always returns false and nil because it samples memory during the run, while Windows checks its completion port at exit.
+4d95418b090567ba The loader supplies bindings for packages that import C, and the binding pass leaves files without that import unchanged.
+4e2100a8b0ff6829 Sites appear in start order and have positive width, so the next bounds check skips every site at or beyond the end.
+4f33125698295301 After a successful rename, the temporary name is absent and cleanup ignores the missing file unless a different process creates a file at that random name.
+52c6eb4129624e1f Validate has matched each result identifier to its reconstructed key and to a parsed selection entry before Merge parses the same result identifier.
+52fc0c6ef170eefe The Unix implementation of memoryLimitAtExit always returns false and nil because it samples memory during the run, while Windows checks its completion port at exit.
+54939753cf9045c3 The only pending error at the end of the walk callback is a failed digest of a regular file just written into the private seed directory.
+55dd1dd0c24976e5 The package loader returns distinct imports and each discovered key contains its module and file, so a duplicate would require ambiguous input or an identifier collision.
+56881ebe8396dd57 The pinned Go implementation of Default returns its input for every nonbasic type, including nil.
+568df4395a5522a4 Each query marks its own enclosing body and looks up only the current statement, so previous map entries don't affect the answer.
+56a65efe5e9c2f27 A value call with one slice argument has a function signature as its callee type, so it can't match an array or pointer-to-array conversion.
+57d43c5a8bce168d A noncomment node ends after its last token, which can't also be the last character of the comment group.
+5919d2937aa532ab A stage without a private session has an empty path, and removeTree treats a nonexistent path as already removed.
+59d21e1cc2f2b8a6 Go places the key in a composite literal, a single entry has no competing key, and the dynamic key fixtures still have no constant value after substitution.
+5be16c5f7543d49c Merge has validated every identifier in the first shard before it parses the same selection to order the merged results.
+5bf554c949b7b7b3 After trimming the entire line, a missing separator and an empty trimmed reason are equivalent because a remaining space must precede a nonspace character.
+5bff0ce912e2e775 The Unix implementation of memoryLimitAtExit always returns false and nil because it samples memory during the run, while Windows checks its completion port at exit.
+5cc1ca19543c71a9 The file node supplies neither a break target nor a function boundary for a continue statement.
+5e7c309667ab3283 The empty terminator from git ls-files resolves to the repository directory, which the regular file filter rejects.
+5f721b6b6db8f802 Every ordinary nonzero exit reaches the ExitError check and every successful wait returns nil, so the change matters only if the system fails to deliver a child status.
+5fc29a656c7d3b21 The threshold grammar and zero padding supply exactly two decimal digits to the fractional conversion.
+61365fa979125235 The supervisor stops the process group when a baseline exceeds a limit, and the resulting nonzero exit already rejects the run.
+614644f12081da88 With equal precedence, the original parse already preserves all three operand associations without extra parentheses.
+654bb58d79b3b2bf The private temporary directory was just created under a resolved parent and no other writer removes it before EvalSymlinks runs.
+6695f2008a4a4e59 The locator reads only the offsets from operatorPatch, and the source callback changes only the discarded replacement string.
+66cc67ba31e4a5fa The Unix implementation of memoryLimitAtExit always returns false and nil because it samples memory during the run, while Windows checks its completion port at exit.
+6729c615da683024 The private workspace keeps the running test binary readable between locating and hashing it.
+68bc4f9b190b2dfb A read in a removable expression can't refer to a local declaration that starts exactly at the exclusive end of the expression.
+69d40dd1564b8de8 The campaign constructs its threshold from a validated value and classifies every selection member with a defined verdict before Conclude tallies it.
+6ab1f58776a399d4 A nonidentifier callee leaves the identifier nil, which can't be a key in the go/types Instances map of the checked file.
+6ec10d8a7e1b5a7e Once a name fails resolution, the early return prevents all further name checks even if the traversal still visits descendant nodes.
+70a9c78bb66052de The syntax tree walk visits enclosing expressions before their children in source order, matching the renderer's unit order.
+71025a2f39545376 A candidate without a guard never enters the selection, which is the only source of identifiers for scheduling and reporting.
+71e171211968721e The locator discards the empty site and its replacement closure before rendering a return.
+723957a891f13e0c An unselected branch has no slots and keep discards its replacement closure before rendering.
+7365838796d61bc5 The Linux fallback has just created and removed the destination during the clone attempt, and no other writer shares the private directory.
+74b3fec3407736c4 The metadata encodes strings and the current UTC time, which remains representable in JSON for the supported system dates.
+74f0f33f2251573e Only logical negation and unary minus have unary mutation rules, and both operators require a value in a well-typed Go expression.
+751298b4639bdbcc A call returning two or more values must stand alone and can't be a constant, nil, or an empty composite literal.
+7583fd5310b2eef4 The only empty entry in a successful NUL-separated git ls-files response follows the final path.
+78d9b7776ac5dcc8 The change reserves extra capacity for the replacement buffer without changing its length or contents, and Result returns a separate copy.
+7ac259b5c9762587 Sites appear in start order and have positive width, so the next bounds check skips every site at or beyond the end.
+7be7fe3b7d19b20a The catalog has no constant-true variant for a loop condition, so an empty variant matches no slot.
+7c4ba11b2d708482 A failure to create the temporary directory stops the merge before the command uses the result of the spelling check.
+7d1dcd72636e17a5 The walker already tracks package names, skips reads from other files, and has no references to unnamed parameters.
+80c160552f274eae A legal shift count with a concrete numeric type must be an integer, so the second type check still excludes every typed count.
+8121b427e0197000 After go/packages reads the main package, reproducing a read failure during the second load would require a file in the private copy to change or disappear.
+831f4722ac2550c0 Dropped slots belong to dropped sites, which the renderer omits, and every live slot gets an explicit guard number before rendering.
+83dcca270153cbd2 For an unselected binary expression, both value and keep refuse the empty site, so visiting the remaining checks adds no guard.
+84797c17e624bf80 Reaching the boundary for doubling a timeout requires the first run to wait for over 146 years.
+85830be545559b95 A call returning two or more values must stand alone and can't be a constant, nil, or an empty composite literal.
+86cb156e5c97d1f7 The Unix implementation of memoryLimitAtExit always returns false and nil because it samples memory during the run, while Windows checks its completion port at exit.
+874fce6abfbd63f3 Every journal field uses a value or slice type that the JSON encoder supports.
+87947f30a1349d15 Range variables introduced with a short declaration have entries in Defs, so marking their identifiers as assigned can't suppress any read in Uses.
+88be3182a4ccaed7 Reaching the boundary for doubling a timeout requires the first run to wait for over 146 years.
+89a030464cfba7d0 Without a confirmed compiler rejection, embedding the same checked candidates again produces the same guards and failures.
+8d8e859b33ba841c The walk restores permissions in the private tree before reading each directory and the worker has no concurrent writer during restoration.
+92d65eb8c9476d8c WalkDir already identified the entry and the test holds the source tree stable between enumeration and Lstat.
+92ee00d341d3213e Cancellation persists through every remaining loop iteration, so neither branch starts another job.
+93b9b0af2d412419 A Unix signal and a missing process state both give exit code minus one, so the exit code alone can't verify that the supervisor waited.
+9906933702aa1c9f Rendering the native format twice replaces the same entry in the output map with identical bytes before writing any file.
+9d29587aadc969ab When the output directory lookup fails, the command returns the error before checking whether the output needs the report lock.
+9f1e0fee7479697e No declaration at the opening func token or beyond the closing brace can bind a variable inside the function literal.
+a0dab8896cab6123 The JSON encoder supports every string key and string path in the overlay manifest.
+a2af939c44ea27fe With all wrapping flags clear, the builder writes just the replacement operator and keeps both original token offsets.
+a533558587add5bb The first node of the enclosing-function traversal is the package file, which can't supply a function type.
+a5fba2e4c4a58586 A value call with one slice argument has a function signature as its callee type, so it can't match an array or pointer-to-array conversion.
+a650528f78e9bf84 Discovery creates boolean slots only for the two predeclared constants, and a claim for any other identifier can't match a selected slot.
+a835e902836d1147 Traversing an overlapping directory again visits only snapshot entries already present, so it increases work without changing any captured file.
+a841a75362674a1f Only the expression in an if or for condition can request a condition unit from the locator.
+ab8af6d5db424a5d The extra iteration visits the file node, which can never be a keyed element.
+add07740187e355e The switch is the last statement of the loop, so leaving the switch immediately starts the same following iteration.
+afcf83aefa858f36 The final initializer ends at the end of its assignment or value specification, so the trailing source span is empty.
+b074e8a248695328 A call returning two or more values must stand alone and can't be a constant, nil, or an empty composite literal.
+b25658b77d0ad866 Render validates the complete report before building the HTML, including the verdicts that Tally reads again.
+b4ea8d2aab754d4a Discovery creates boolean slots only for the two predeclared constants, and a claim for any other identifier can't match a selected slot.
+b6a07abd73298e1c After the worker pool fills, constructing another copy for an existing index only restores the same tree before testing begins, and the extra slot remains unused.
+b6ea0d58e1880d3f Each supported value site has a containing syntax unit or a recorded exclusion before the traversal reaches the file node.
+b80d37ea38f1c218 An unselected branch has no slots and keep discards its replacement closure before rendering.
+b96b30aa9451a52d No declaration at the opening func token or beyond the closing brace can bind a variable inside the function literal.
+bc281b833e3ba150 Go's syntax tree traversal discards the return value of the closing visit after the callback pops the stack.
+be80d0606b4d77c1 The caller stops on the directory read error before it uses the boolean to choose a writer.
+bf94514d5ff6e1a1 The walker sorts reads by position, so it skips every read after the first one beyond the removed range.
+c022b129d4a77455 The syntax tree walk visits enclosing expressions before their children in source order, matching the renderer's unit order.
+c0c514d0ba952e2f WalkDir supplies paths below its own root with the same volume and path form, so the relative path calculation succeeds.
+c3da7e484c746445 A site without slots can't contribute a boolean conversion to any selected guard, even if the locator computes one.
+c50203cca402e1c2 Without a matching compound assignment slot, keepStatement discards the unused replacement form.
+c8a63edc2f812709 The first node of the enclosing-body traversal is the package file, which can't supply a function body.
+cc713b8dbd1b1f3b A missing or nonnumeric suffix leaves the remaining position unchanged, so repeating the same check once more yields the same file and line.
+cdfb4520765c28c3 After the probe succeeds, a lookup error other than a missing name requires an access change or a filesystem failure during the probe.
+cf8f62f1f3176a2c A nonfield go/types selection identifies a method whose signature has a receiver, so both operands of the original disjunction are false.
+cffb65c6ba0174f2 After successful directory creation or an existing path, a failure of Lstat requires a concurrent removal or a filesystem error.
+d0f47ea42a63f59b All absolute paths on the Linux runner share the filesystem root, so the search stops before it can report incompatible volumes.
+d157988fe424e53c The locator requests an expression unit only for an expression from a type assertion, switch clause, switch tag, or range operand.
+d2f0c507963c6653 Guard placement uses positions in a checked file, and an invalid lookup position in the fixture still fails name resolution without a containing scope.
+d356061bc394245d Selecting the built-in all profile with no inclusion or exclusion list has no invalid operator names to reject.
+d60b62fca1c87515 A keyed element belongs to a composite literal below the file node, so its stack index is positive.
+d87ff2f470de1a9a The running Linux test binary has an executable path unless the operating system denies access to its own process information.
+dcbf48110cd49469 Merge validates each shard before parsing its unchanged shard specification a second time.
+dcee222892d36286 With no increment slot the unused swap closure has no effect because keepStatement discards the empty site.
+e15cc5c123478b67 The glob parser validates each segment before checking for repeated stars, so every character class already has a closing bracket.
+e251b3be97998daa The package coverage union reads only map keys, so a false value still records the identifier as reached.
+e2fc4946beed8074 Go places the key in a composite literal, a single entry has no competing key, and the dynamic key fixtures still have no constant value after substitution.
+e35040c5453bd689 The locked private directory already exists at the start of Measure, so a scratch creation failure needs a filesystem fault or a concurrent change to the directory.
+e3ac5432ab8838c5 The syntax tree walk visits enclosing expressions before their children in source order, matching the renderer's unit order.
+e46683a80510b0e6 Only report validation can fail while generating annotations, and rendering the mandatory native report checks the same data again before publication.
+e48c4c2454abe7b9 Without a matching compound assignment slot, keepStatement discards the unused replacement form.
+e4ed7ba47664152c Lstat has just identified a symbolic link, and the tests don't replace it between that observation and Readlink.
+e5005af5cfd4f2ca The supervisor owns the only local reference to the pipe writer and closes it once, so the alternative requires an operating system error closing a fresh pipe.
+e521af45ca1a54d1 Pipe creation needs an operating system fault or a process that has reached its file descriptor limit to fail.
+eea706a53af660be Discovery takes every operator name from the catalog that ParseOperator consults again during selection.
+f0a3ab4eac455c81 Restore owns the obsolete entries and has already granted itself write permission on each parent, so removal would need an external lock or filesystem error to fail.
+f13c9597a7a0232d Rendering the GitHub annotations has already validated the tally of the same report, and the tally is the only operation that can fail in JobSummary.
+f1f10ea5a3781f09 The pinned stable sort uses only the sign test for a negative result, so returning zero instead of one for a nonsurvivor on the left preserves the same ordering.
+f2a02a740039965f The extra nil entry can't match a real statement, and the type switch performs no recursive traversal on nil.
+f52e0ae70f58ed76 A syntax token and the opening slash of a separate comment can't start at the same source offset.
+f89396a40efc11da Flipping a predeclared boolean in the constant key fixtures still gives the type checker a valid constant.
+fbd2324a00255939 The syntax walker ignores the callback's return value on its closing visit after the callback pops the stack.
+fd3a20cf39f672f6 Comment nodes belong to the same group or contain no code, and go/ast ignores the result of the final nil visit.
+fe3f32c86e6f4b48 Both calls to PositionFor keep the physical offset even when a line directive changes the filename, line number, or column.
+ff88b097b5e5181c A terminal call statement in a well-typed function with required results can omit a following return only when it calls the predeclared panic function.
+ffde1d5df175da39 The campaign parses only the hexadecimal identifiers it just encoded from candidate keys.

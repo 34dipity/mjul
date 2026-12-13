@@ -15,8 +15,10 @@ import (
 
 var goEnvironment = []string{"GOWORK=off", "GOFLAGS="}
 
+const testTierTags = "e2e,soundness"
+
 func checkVet(env environment, _ []string) outcome {
-	vet, err := runTool(env.root, goEnvironment, "go", "vet", "-json", "./...")
+	vet, err := runTool(env.root, goEnvironment, "go", "vet", "-json", "-tags="+testTierTags, "./...")
 	if err != nil {
 		return outcome{failure: err}
 	}
@@ -91,6 +93,7 @@ func splitPosition(position string) (string, int) {
 func checkLint(env environment, _ []string) outcome {
 	lint, err := runTool(env.root, goEnvironment, "golangci-lint", "run",
 		"--config", filepath.Join(env.repository, ".golangci.yml"),
+		"--build-tags", testTierTags,
 		"--output.json.path", "stdout",
 		"--show-stats=false",
 		"--issues-exit-code", "0",
@@ -204,7 +207,7 @@ func checkWorkflowSyntax(env environment, paths []string) outcome {
 	if _, err := exec.LookPath("shellcheck"); err != nil {
 		return outcome{failure: fmt.Errorf("actionlint checks run steps with shellcheck: %w", err)}
 	}
-	args := append([]string{"-format", "{{json .}}", "-shellcheck", "shellcheck", "-pyflakes", "", "-no-color"}, paths...)
+	args := append([]string{"-format={{json .}}", "-shellcheck=shellcheck", "-pyflakes=", "-no-color"}, paths...)
 	lint, err := runTool(env.root, nil, "actionlint", args...)
 	if err != nil {
 		return outcome{failure: err}
@@ -219,7 +222,7 @@ func checkWorkflowSyntax(env environment, paths []string) outcome {
 		Kind     string `json:"kind"`
 	}
 	if err := json.Unmarshal(lint.stdout, &problems); err != nil {
-		return outcome{failure: fmt.Errorf("read actionlint output: %w", err)}
+		return outcome{failure: fmt.Errorf("read actionlint output: %w (%w)", err, lint.unexpected("actionlint"))}
 	}
 	var o outcome
 	for _, p := range problems {

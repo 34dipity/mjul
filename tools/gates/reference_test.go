@@ -94,6 +94,11 @@ func TestGeneratedPagesPassTheGateUntilAPageDrifts(t *testing.T) {
 	if status := runGenerate(environment{root: root, repository: root}, c); status != statusClean {
 		t.Fatalf("runGenerate = %d: %s", status, stderr.String())
 	}
+	for _, page := range referencePages() {
+		if !strings.Contains(stdout.String(), "wrote "+page.path+"\n") {
+			t.Errorf("missing generated page %q in %q", page.path, stdout.String())
+		}
+	}
 	if got := referenceRules(t, root); len(got) != 0 {
 		t.Fatalf("freshly generated pages drew %q", got)
 	}
@@ -117,5 +122,44 @@ func TestGeneratedPagesPassTheGateUntilAPageDrifts(t *testing.T) {
 	}
 	if got := referenceRules(t, root); !slices.Equal(got, []string{"unowned"}) {
 		t.Errorf("regenerated pages drew %q, want only the unowned page", got)
+	}
+}
+
+func TestReferenceReadFailuresAreReportedAsToolErrors(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, filepath.FromSlash(referenceDir))
+	check := func(root string) {
+		t.Helper()
+		result := checkReference(environment{root: root}, nil)
+		if result.failure == nil || len(result.findings) != 0 {
+			t.Errorf("unreadable references reported %+v", result)
+		}
+	}
+	check(root + "\x00")
+	if err := os.MkdirAll(filepath.Join(dir, "not-a-page"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check(root)
+}
+
+func TestGenerationReportsDirectoryAndPageWriteFailures(t *testing.T) {
+	for _, block := range []string{referenceDir, referencePages()[0].path} {
+		root := t.TempDir()
+		dest := filepath.Join(root, filepath.FromSlash(block))
+		if block == referenceDir {
+			if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dest, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.MkdirAll(dest, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		var out, diag bytes.Buffer
+		c := console{out: &output{w: &out}, err: &output{w: &diag}}
+		if code := runGenerate(environment{root: root}, c); code != statusFailure || out.Len() != 0 || !strings.Contains(diag.String(), dest+":") {
+			t.Errorf("blocked %q: %d, %q, %q", block, code, out.String(), diag.String())
+		}
 	}
 }
