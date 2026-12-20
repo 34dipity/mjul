@@ -1,8 +1,8 @@
 [tools]
 go = "1.27.5"
-goreleaser = { version = "2.20.5", lazy = true }
+goreleaser = { version = "2.20.6", lazy = true }
 golangci-lint = "2.16.0"
-lefthook = "2.3.2"
+lefthook = "2.3.3"
 actionlint = "1.7.12"
 zizmor = "1.33.1"
 gitleaks = "8.30.1"
