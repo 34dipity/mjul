@@ -23,5 +23,5 @@ snapshot:
 release:
   disable: true
   github:
-    owner: P4suta
+    owner: 34dipity
     name: mjul
